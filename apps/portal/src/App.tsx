@@ -15,6 +15,7 @@ import {
   Rocket,
   RotateCcw,
   RotateCw,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import {
@@ -27,6 +28,7 @@ import {
 import { AuthScreen } from "./components/AuthScreen.tsx";
 import { FloorEditor2D } from "./components/FloorEditor2D.tsx";
 import { QrCard } from "./components/QrCard.tsx";
+import { VisitorTrackingView } from "./components/VisitorTrackingView.tsx";
 import { useLenis } from "./lib/useLenis.ts";
 import {
   ADAPTER_BY_FORMAT,
@@ -122,7 +124,22 @@ export function App() {
   const [uploadTargetFloor, setUploadTargetFloor] = useState<string>("");
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [jobPendingDelete, setJobPendingDelete] = useState<ProcessingJob | null>(null);
   const [publishMessage, setPublishMessage] = useState<string | null>(null);
+  const [visitorTarget, setVisitorTarget] = useState<{
+    facilityId: string;
+    anchorCode: string | null;
+  } | null>(() => {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("visit") === "1" || params.get("view")) {
+      return {
+        facilityId: params.get("fac") ?? params.get("view") ?? "",
+        anchorCode: params.get("anchor"),
+      };
+    }
+    return null;
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const contentScrollRef = useRef<HTMLElement>(null);
   const contentInnerRef = useRef<HTMLDivElement>(null);
@@ -268,7 +285,7 @@ export function App() {
     if (!activeProject || !user) return;
     updateActiveProject((p) => {
       const bld = p.draft.buildings[0];
-      const nextIdx = bld.floors.length;
+      const nextIdx = bld.floors.reduce((m, f) => Math.max(m, f.floor_index), -1) + 1;
       const flrId = `flr_${p.id.slice(4)}_${String(nextIdx).padStart(2, "0")}`;
       const newFloor = {
         id: flrId,
@@ -305,6 +322,77 @@ export function App() {
         ],
       };
     });
+  };
+
+  const handleRemoveFloor = (floorId: string) => {
+    if (!activeProject || !user) return;
+    const bld = activeProject.draft.buildings[0];
+    if (!bld || bld.floors.length <= 1) return;
+    const target = bld.floors.find((f) => f.id === floorId);
+    if (!target) return;
+
+    const remaining = bld.floors.filter((f) => f.id !== floorId);
+    updateActiveProject((p) => {
+      const removedNodeIds = new Set(
+        p.nav_graph_draft.nodes.filter((n) => n.floor_id === floorId).map((n) => n.id)
+      );
+      return {
+        ...p,
+        updated_at: new Date().toISOString(),
+        draft: {
+          ...p.draft,
+          buildings: [
+            { ...p.draft.buildings[0], floors: p.draft.buildings[0].floors.filter((f) => f.id !== floorId) },
+            ...p.draft.buildings.slice(1),
+          ],
+          verification_issues: p.draft.verification_issues.filter((i) => i.floor_id !== floorId),
+          vertical_connectors: p.draft.vertical_connectors
+            .map((vc) => ({ ...vc, stops: vc.stops.filter((s) => s.floor_id !== floorId) }))
+            .filter((vc) => vc.stops.length >= 2),
+        },
+        nav_graph_draft: {
+          ...p.nav_graph_draft,
+          nodes: p.nav_graph_draft.nodes.filter((n) => n.floor_id !== floorId),
+          edges: p.nav_graph_draft.edges.filter(
+            (e) => !removedNodeIds.has(e.from_node_id) && !removedNodeIds.has(e.to_node_id)
+          ),
+        },
+        qr_anchors_draft: {
+          ...p.qr_anchors_draft,
+          anchors: p.qr_anchors_draft.anchors.filter((a) => a.floor_id !== floorId),
+        },
+        jobs: p.jobs.filter((j) => j.floor_id !== floorId),
+        history: [
+          { id: `h_${Date.now()}`, timestamp: new Date().toISOString(), actor: user.name, summary: `Removed floor ${target.floor_label}.` },
+          ...p.history,
+        ],
+      };
+    });
+
+    if (uploadTargetFloor === floorId) setUploadTargetFloor(remaining[0]?.id ?? "");
+    if (activeFloorId === floorId) setActiveFloorId("all");
+  };
+
+  const handleDeleteJob = (jobId: string) => {
+    if (!activeProject || !user) return;
+    const target = activeProject.jobs.find((j) => j.job_id === jobId);
+    updateActiveProject((p) => ({
+      ...p,
+      updated_at: new Date().toISOString(),
+      jobs: p.jobs.filter((j) => j.job_id !== jobId),
+      history: target
+        ? [
+            {
+              id: `h_${Date.now()}`,
+              timestamp: new Date().toISOString(),
+              actor: user.name,
+              summary: `Deleted processing job for ${target.filename}.`,
+            },
+            ...p.history,
+          ]
+        : p.history,
+    }));
+    setJobPendingDelete(null);
   };
 
   const appendJobTransition = (
@@ -641,6 +729,31 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  if (visitorTarget) {
+    const matched =
+      projects.find((p) => p.id === visitorTarget.facilityId) ??
+      projects.find((p) => p.published.length > 0) ??
+      projects[0] ??
+      createEmptyProject(user?.tenant_id ?? "public_visitor", "City General Hospital", "Visitor Demo", "Visitor");
+    const latestSnap = matched.published[matched.published.length - 1];
+    return (
+      <VisitorTrackingView
+        facility={latestSnap ? latestSnap.facility : matched.draft}
+        navGraph={latestSnap ? latestSnap.nav_graph : matched.nav_graph_draft}
+        qrAnchors={latestSnap ? latestSnap.qr_anchors : matched.qr_anchors_draft}
+        initialAnchorCode={visitorTarget.anchorCode}
+        onExit={() => {
+          setVisitorTarget(null);
+          if (typeof window !== "undefined") {
+            const url = new URL(window.location.href);
+            url.search = "";
+            window.history.replaceState({}, "", url.toString());
+          }
+        }}
+      />
+    );
+  }
+
   if (!authReady) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--text-subtle)" }}>
@@ -903,6 +1016,7 @@ export function App() {
                       <th>Elevation</th>
                       <th>Walls</th>
                       <th>Spaces</th>
+                      <th style={{ textAlign: "right" }}>Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -912,6 +1026,17 @@ export function App() {
                         <td className="mono">{f.elevation_m.toFixed(1)} m</td>
                         <td>{f.walls.length}</td>
                         <td>{f.spaces.length}</td>
+                        <td style={{ textAlign: "right" }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            disabled={allFloors.length <= 1}
+                            title={allFloors.length <= 1 ? "At least one floor is required" : `Remove Floor ${f.floor_label}`}
+                            onClick={() => handleRemoveFloor(f.id)}
+                          >
+                            <Trash2 size={13} /> Remove
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -960,21 +1085,31 @@ export function App() {
                         <div style={{ fontSize: 11, color: "var(--text-subtle)", marginTop: 3 }}>{job.stage} · {job.progress_pct}%</div>
                       </td>
                       <td>
-                        {!isTerminalState(job.state) && (
-                          <button className="btn btn-sm btn-danger" onClick={() => appendJobTransition(job.job_id, "cancelled", job.progress_pct, "Cancelled by user.")}>
-                            <XCircle size={13} /> Cancel
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                          {!isTerminalState(job.state) && (
+                            <button className="btn btn-sm btn-danger" onClick={() => appendJobTransition(job.job_id, "cancelled", job.progress_pct, "Cancelled by user.")}>
+                              <XCircle size={13} /> Cancel
+                            </button>
+                          )}
+                          {(job.state === "failed_retryable" || job.state === "failed_terminal") && (
+                            <button className="btn btn-sm" onClick={() => appendJobTransition(job.job_id, "queued", 15, "Manual retry queued.", { attempt: job.attempt + 1, error: null })}>
+                              <RefreshCw size={13} /> Retry
+                            </button>
+                          )}
+                          {job.state === "completed" && (
+                            <button className="btn btn-sm" onClick={() => { setActiveFloorId(job.floor_id); setRoute("editor"); }}>
+                              Inspect 2D
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            title={`Remove job ${job.filename}`}
+                            onClick={() => setJobPendingDelete(job)}
+                          >
+                            <Trash2 size={13} /> Remove
                           </button>
-                        )}
-                        {(job.state === "failed_retryable" || job.state === "failed_terminal") && (
-                          <button className="btn btn-sm" onClick={() => appendJobTransition(job.job_id, "queued", 15, "Manual retry queued.", { attempt: job.attempt + 1, error: null })}>
-                            <RefreshCw size={13} /> Retry
-                          </button>
-                        )}
-                        {job.state === "completed" && (
-                          <button className="btn btn-sm" onClick={() => { setActiveFloorId(job.floor_id); setRoute("editor"); }}>
-                            Inspect 2D
-                          </button>
-                        )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1085,7 +1220,7 @@ export function App() {
                         if (activeFloorId === "all" && allFloors[0]) setActiveFloorId(allFloors[0].id);
                       }}
                     >
-                      Single Floor
+                      Single
                     </button>
                     <button
                       className={`btn btn-sm ${presentationMode === "cutaway_multi" ? "btn-primary" : ""}`}
@@ -1150,7 +1285,7 @@ export function App() {
                     </select>
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", padding: "6px 12px", borderBottom: "1px solid rgba(15,23,42,0.06)", fontSize: 11.5 }}>
+                <div className="canvas-layer-bar">
                   {(
                     [
                       ["walls", "Walls"],
@@ -1164,19 +1299,20 @@ export function App() {
                     <button
                       key={key}
                       className={`btn btn-sm ${layers[key] ? "btn-primary" : ""}`}
-                      style={{ padding: "2px 8px", fontSize: 11 }}
+                      style={{ padding: "3px 10px", fontSize: 11.5 }}
                       onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
                     >
                       {label}
                     </button>
                   ))}
-                  <span style={{ marginLeft: "auto", color: "var(--text-subtle)", alignSelf: "center" }}>
+                  <span style={{ marginLeft: "auto", color: "var(--text-subtle)", whiteSpace: "nowrap" }}>
                     {sceneReport.assets.length} asset(s) · {sceneReport.issues.filter((i) => i.severity === "error").length} err · {sceneReport.issues.filter((i) => i.severity === "warning").length} warn · {sceneReport.issues.filter((i) => i.kind === "review").length} review
                   </span>
                 </div>
+                <div className="canvas-stage">
                 <Suspense
                   fallback={
-                    <div style={{ flex: 1, display: "grid", placeItems: "center", color: "var(--text-subtle)" }}>
+                    <div style={{ width: "100%", height: "100%", display: "grid", placeItems: "center", color: "var(--text-subtle)" }}>
                       Loading 2.5D renderer…
                     </div>
                   }
@@ -1201,6 +1337,7 @@ export function App() {
                     onSceneReport={setSceneReport}
                   />
                 </Suspense>
+                </div>
               </div>
 
               <aside className="inspector">
@@ -1407,9 +1544,25 @@ export function App() {
                   <div style={{ fontSize: 13, color: "var(--text-subtle)" }}>No QR anchors registered yet.</div>
                 ) : (
                   <div className="grid-3">
-                    {activeProject.qr_anchors_draft.anchors.map((a) => (
-                      <QrCard key={a.id} value={a.qr_url} label={a.short_code} sublabel={a.floor_id} />
-                    ))}
+                    {activeProject.qr_anchors_draft.anchors.map((a) => {
+                      const liveVisitorUrl = `${window.location.origin}/?visit=1&fac=${encodeURIComponent(activeProject.id)}&anchor=${encodeURIComponent(a.short_code)}`;
+                      return (
+                        <div key={a.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          <QrCard value={liveVisitorUrl} label={a.short_code} sublabel={a.floor_id} />
+                          <button
+                            className="btn btn-sm"
+                            onClick={() =>
+                              setVisitorTarget({
+                                facilityId: activeProject.id,
+                                anchorCode: a.short_code,
+                              })
+                            }
+                          >
+                            Open Visitor View →
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1418,6 +1571,49 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {jobPendingDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-job-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 60,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+            background: "rgba(30, 39, 56, 0.28)",
+            backdropFilter: "blur(6px)",
+          }}
+          onClick={() => setJobPendingDelete(null)}
+        >
+          <div
+            className="card"
+            style={{ width: "100%", maxWidth: 420, padding: 24 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="delete-job-title" style={{ margin: "0 0 8px" }}>Delete processing job?</h3>
+            <p style={{ margin: "0 0 18px", fontSize: 13.5, color: "var(--text-subtle)" }}>
+              Remove the job record for <strong>{jobPendingDelete.filename}</strong> ({jobPendingDelete.state})? This cannot be undone.
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn btn-sm" onClick={() => setJobPendingDelete(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => handleDeleteJob(jobPendingDelete.job_id)}
+              >
+                <Trash2 size={13} /> Delete Job
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
