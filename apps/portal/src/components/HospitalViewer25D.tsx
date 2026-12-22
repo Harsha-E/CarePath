@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -55,16 +55,16 @@ interface Props {
 const DEFAULT_LAYERS: LayerVisibility = {
   walls: true,
   windows: true,
-  furniture: true,
+  furniture: false,
   labels: true,
   navOverlay: true,
   openings: true,
 };
 
 const SPACE_TINTS: Record<Space["type"], number> = {
-  lobby: 0xeef5fb,
-  corridor: 0xe5eff7,
-  room: 0xf6f9fc,
+  lobby: 0xeaf4fc,
+  corridor: 0xd0efe6,
+  room: 0xf7fafc,
   waiting: 0xeaf2fa,
   elevator_shaft: 0x76c2cf,
   stairwell: 0xf0d6ae,
@@ -169,6 +169,7 @@ export function HospitalViewer25D({
   onSceneReport,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [contextLost, setContextLost] = useState(false);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -365,6 +366,17 @@ export function HospitalViewer25D({
       isInteracting = false;
       requestRender();
     };
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      setContextLost(true);
+    };
+    const onContextRestored = () => {
+      setContextLost(false);
+      requestRenderRef.current();
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+    renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
+
     const onControlsChange = () => {
       requestRender();
     };
@@ -472,6 +484,8 @@ export function HospitalViewer25D({
       controls.removeEventListener("end", onControlsEnd);
       controls.removeEventListener("change", onControlsChange);
       ro.disconnect();
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+      renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointerup", onPointerUp);
       renderer.domElement.removeEventListener("auxclick", onAuxClick);
@@ -649,7 +663,8 @@ export function HospitalViewer25D({
             space.label_point[1],
             localElev + (isElev || isStair ? 3.1 : 1.45)
           );
-          const label = makeLabelSprite(space.name, labelTexCacheRef.current);
+          const labelText = space.type === "corridor" ? "Walkway" : space.room_code ? space.room_code : space.name;
+          const label = makeLabelSprite(labelText, labelTexCacheRef.current);
           label.position.set(lx, ly, lz);
           floorGroup.add(label);
         }
@@ -895,25 +910,46 @@ export function HospitalViewer25D({
       }
     }
 
-    // Active A* navigation path ribbon across floors
+    // Active A* navigation path ribbon across floors (exact polyline — never curves into walls!)
     if (layers.navOverlay && route && route.found && route.nodes.length >= 2) {
       const points = route.nodes.map((n) => {
         const elev = floorElevOffset.get(n.floor_id) ?? n.z_m;
         const [px, py, pz] = facilityToThree(n.x, n.y, elev + 0.52);
         return new THREE.Vector3(px, py, pz);
       });
-      const curve = new THREE.CatmullRomCurve3(points, false, "catmullrom", 0.08);
-      const tube = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, Math.max(24, points.length * 10), 0.19, 8, false),
-        new THREE.MeshStandardMaterial({
-          color: 0x28b5a8,
-          emissive: 0x168077,
-          emissiveIntensity: 0.35,
-          roughness: 0.25,
-          metalness: 0.12,
-        })
-      );
-      overlay.add(tube);
+      const curvePath = new THREE.CurvePath<THREE.Vector3>();
+      for (let i = 1; i < points.length; i++) {
+        if (points[i - 1].distanceToSquared(points[i]) > 1e-6) {
+          curvePath.add(new THREE.LineCurve3(points[i - 1], points[i]));
+        }
+      }
+      if (curvePath.curves.length > 0) {
+        const segCount = Math.max(12, curvePath.curves.length * 4);
+        // Subtle wider walkable corridor clearance guide underneath the route ribbon
+        const haloTube = new THREE.Mesh(
+          new THREE.TubeGeometry(curvePath, segCount, 0.42, 6, false),
+          new THREE.MeshBasicMaterial({
+            color: 0x7ee0d5,
+            transparent: true,
+            opacity: 0.24,
+            depthWrite: false,
+          })
+        );
+        haloTube.position.y = -0.26;
+        overlay.add(haloTube);
+
+        const tube = new THREE.Mesh(
+          new THREE.TubeGeometry(curvePath, segCount, 0.19, 8, false),
+          new THREE.MeshStandardMaterial({
+            color: 0x28b5a8,
+            emissive: 0x168077,
+            emissiveIntensity: 0.35,
+            roughness: 0.25,
+            metalness: 0.12,
+          })
+        );
+        overlay.add(tube);
+      }
 
       const startMarker = new THREE.Mesh(
         new THREE.CylinderGeometry(0.4, 0.44, 0.2, 16),
@@ -946,10 +982,34 @@ export function HospitalViewer25D({
   ]);
 
   return (
-    <div
-      ref={containerRef}
-      style={{ width: "100%", height: "100%", minHeight: 500, borderRadius: 24, overflow: "hidden" }}
-      aria-label="Interactive PBR 2.5D hospital model studio"
-    />
+    <div style={{ position: "relative", width: "100%", height: "100%", minHeight: 500 }}>
+      <div
+        ref={containerRef}
+        style={{ width: "100%", height: "100%", minHeight: 500, borderRadius: 24, overflow: "hidden" }}
+        aria-label="Interactive PBR 2.5D hospital model studio"
+      />
+      {contextLost && (
+        <div
+          className="notice notice-warning"
+          style={{
+            position: "absolute",
+            inset: 16,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            borderRadius: 20,
+            textAlign: "center",
+            zIndex: 10,
+          }}
+        >
+          <strong>WebGL graphics context lost</strong>
+          <span style={{ fontSize: 12.5 }}>
+            Your device reclaimed GPU memory. Switch to 2D Editor &amp; QA or wait for recovery.
+          </span>
+        </div>
+      )}
+    </div>
   );
 }
