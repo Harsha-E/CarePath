@@ -27,6 +27,21 @@ export const GVP_NORTH_CALIBRATION: NorthCalibrationRecord = {
   note: "Compass arrow points 20.5° W of plan-up (+Y). Flip +180° if site check shows N points downward.",
 };
 
+/**
+ * Calibrated from user-marked Floor G measurements (floor-g-600-series-measurements.jpg):
+ *   - South corridor full length: 4626 cm = 46.26 m / 44.0 units -> scale_x = 1.0514 m/unit
+ *   - Vertical corridor span:     1375 cm = 13.75 m / 13.0 units -> scale_y = 1.0577 m/unit
+ *   - Upper corridor width check: 280 cm = 2.80 m
+ */
+export const GVP_SCALE_CALIBRATION = {
+  scaleX: 1.0514,
+  scaleY: 1.0577,
+  southCorridorM: 46.26,
+  verticalSpanM: 13.75,
+  upperCorridorWidthM: 2.8,
+  sourceRef: "floor-g-600-series-measurements.jpg",
+};
+
 export function normalizeDeg(deg: number): number {
   return ((deg % 360) + 360) % 360;
 }
@@ -163,11 +178,24 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
 
   const nextFloors = bld.floors.map((f) => {
     const target = LABEL_MAP[f.id];
-    if (target && f.floor_label !== target) {
-      changed = true;
-      return { ...f, floor_label: target };
-    }
-    return f;
+    const needsLabel = Boolean(target && f.floor_label !== target);
+    const needsScale = !f.transform.calibration_verified || f.transform.calibration_method === "uncalibrated";
+    if (!needsLabel && !needsScale) return f;
+    changed = true;
+    return {
+      ...f,
+      floor_label: target ?? f.floor_label,
+      transform: needsScale
+        ? {
+            ...f.transform,
+            source_units: "m" as const,
+            scale_x: GVP_SCALE_CALIBRATION.scaleX,
+            scale_y: GVP_SCALE_CALIBRATION.scaleY,
+            calibration_method: "two_point_manual" as const,
+            calibration_verified: true,
+          }
+        : f.transform,
+    };
   });
 
   const needsNorth = !bld.north_offset_verified || bld.true_north_offset_deg === 0;
@@ -175,7 +203,7 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
 
   const nextIssues = project.draft.verification_issues
     .filter((i) => {
-      if (i.code === "MISSING_NORTH_OFFSET") {
+      if (i.code === "MISSING_NORTH_OFFSET" || i.code === "UNCALIBRATED_SCALE") {
         changed = true;
         return false;
       }

@@ -128,15 +128,15 @@ interface RoomDef {
   navigable?: boolean;
 }
 
-const UNCALIBRATED_TRANSFORM = {
-  source_units: "px" as const,
-  scale_x: 1,
-  scale_y: 1,
+const CALIBRATED_TRANSFORM = {
+  source_units: "m" as const,
+  scale_x: 1.0514,
+  scale_y: 1.0577,
   rotation_deg: 0,
   translate_x: 0,
   translate_y: 0,
-  calibration_method: "uncalibrated" as const,
-  calibration_verified: false,
+  calibration_method: "two_point_manual" as const,
+  calibration_verified: true,
 };
 
 function makeProv(sourceRef: string, confidence = 0.82): Provenance {
@@ -435,7 +435,7 @@ function buildFloorFromDefs(params: {
       elevation_m: elevationM,
       floor_to_floor_height_m: 3.6, // Estimated placeholder (section drawings unavailable)
       bounds_m: { min_x: 0, min_y: 0, max_x: 56, max_y: 38 },
-      transform: { ...UNCALIBRATED_TRANSFORM },
+      transform: { ...CALIBRATED_TRANSFORM },
       walls,
       spaces,
       openings,
@@ -678,9 +678,10 @@ export function createCollegeBuildingProject(
   const allNodes = [...f6.nodes, ...f7.nodes, ...f8.nodes];
   const allEdges = [...f6.edges, ...f7.edges, ...f8.edges, ...stairEdges];
   // North offset derived from HD Floor 1 compass rose (20.5° W of plan-up -> +20.5° CW offset).
-  // Clears MISSING_NORTH_OFFSET blocking issues; UNCALIBRATED_SCALE remains until measured physically.
+  // Scale calibrated from user's measured Floor G drawing (46.26m x 13.75m, corridor 2.80m):
+  //   scale_x = 1.0514 m/unit, scale_y = 1.0577 m/unit (0.6% X/Y agreement).
   const allIssues = [...f6.issues, ...f7.issues, ...f8.issues].filter(
-    (i) => i.code !== "MISSING_NORTH_OFFSET"
+    (i) => i.code !== "MISSING_NORTH_OFFSET" && i.code !== "UNCALIBRATED_SCALE"
   );
 
   return {

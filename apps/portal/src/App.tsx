@@ -121,6 +121,7 @@ export function App() {
   const [calibFloorId, setCalibFloorId] = useState<string>("");
   const [calibMeasuredM, setCalibMeasuredM] = useState<string>("3.0");
   const [calibBlueprintUnits, setCalibBlueprintUnits] = useState<string>("2.0");
+  const [siteSignOffConfirmed, setSiteSignOffConfirmed] = useState<boolean>(false);
   const viewerFrameRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -468,6 +469,99 @@ export function App() {
         qr_anchors_draft: { ...p.qr_anchors_draft, anchors: qrAnchors },
       };
     });
+  };
+
+  const handleVerifyFloorOnSite = (floorId: string) => {
+    if (!activeProject || !user || !siteSignOffConfirmed) return;
+    updateActiveProject((p) => {
+      const bld = p.draft.buildings[0];
+      const floor = bld.floors.find((f) => f.id === floorId);
+      if (!floor) return p;
+
+      const floors = bld.floors.map((f) =>
+        f.id === floorId
+          ? {
+              ...f,
+              spaces: f.spaces.map((s) => ({
+                ...s,
+                accessibility: { ...s.accessibility, verified: true },
+                provenance: { ...s.provenance, status: "verified" as const },
+              })),
+              openings: f.openings.map((o) => ({
+                ...o,
+                accessibility: { ...o.accessibility, verified: true },
+                provenance: { ...o.provenance, status: "verified" as const },
+              })),
+            }
+          : f
+      );
+
+      const floorNodeIds = new Set(
+        p.nav_graph_draft.nodes.filter((n) => n.floor_id === floorId).map((n) => n.id)
+      );
+      const navNodes = p.nav_graph_draft.nodes.map((n) =>
+        n.floor_id === floorId ? { ...n, verified: true } : n
+      );
+      const verifiedNodeIds = new Set(navNodes.filter((n) => n.verified).map((n) => n.id));
+      const navEdges = p.nav_graph_draft.edges.map((e) => {
+        const bothThisFloor = floorNodeIds.has(e.from_node_id) && floorNodeIds.has(e.to_node_id);
+        const bothVerified = verifiedNodeIds.has(e.from_node_id) && verifiedNodeIds.has(e.to_node_id);
+        return bothThisFloor || bothVerified
+          ? { ...e, verified: true, accessibility: { ...e.accessibility, verified: true } }
+          : e;
+      });
+
+      const verticalConnectors = p.draft.vertical_connectors.map((vc) => {
+        const allStopsVerified = vc.stops.every((s) => verifiedNodeIds.has(s.nav_node_id));
+        return allStopsVerified ? { ...vc, verified: true } : vc;
+      });
+
+      return {
+        ...p,
+        updated_at: new Date().toISOString(),
+        draft: {
+          ...p.draft,
+          buildings: [{ ...bld, floors }, ...p.draft.buildings.slice(1)],
+          vertical_connectors: verticalConnectors,
+        },
+        nav_graph_draft: { ...p.nav_graph_draft, nodes: navNodes, edges: navEdges },
+        history: [
+          {
+            id: `h_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            actor: user.name,
+            summary: `Operator confirmed physical on-site verification for Floor ${floor.floor_label} (${floor.spaces.length} spaces, ${floor.openings.length} openings).`,
+          },
+          ...p.history,
+        ],
+      };
+    });
+  };
+
+  const handleToggleQrVerified = (anchorId: string) => {
+    if (!activeProject || !user) return;
+    const now = new Date().toISOString();
+    updateActiveProject((p) => ({
+      ...p,
+      updated_at: now,
+      qr_anchors_draft: {
+        ...p.qr_anchors_draft,
+        anchors: p.qr_anchors_draft.anchors.map((a) =>
+          a.id === anchorId
+            ? { ...a, verified: !a.verified, last_verified_at: !a.verified ? now : null }
+            : a
+        ),
+      },
+      history: [
+        {
+          id: `h_${Date.now()}`,
+          timestamp: now,
+          actor: user.name,
+          summary: `Toggled physical verification status for QR anchor ${anchorId}.`,
+        },
+        ...p.history,
+      ],
+    }));
   };
 
   const handleRegenerateQrAnchors = () => {
@@ -2196,11 +2290,66 @@ export function App() {
               <div className="card">
                 <h3 style={{ margin: "0 0 12px" }}>Publish Gate</h3>
                 {publishBlockers.length > 0 ? (
-                  <div className="notice notice-danger" style={{ marginBottom: 14 }}>
-                    <strong>Publishing blocked:</strong>
-                    <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                      {publishBlockers.map((b, i) => <li key={i}>{b}</li>)}
-                    </ul>
+                  <div className="notice notice-danger" style={{ marginBottom: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div>
+                      <strong>Publishing blocked ({publishBlockers.length} items):</strong>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                        {(() => {
+                          const counts = [
+                            ["Scale / Transform", publishBlockers.filter((b) => b.includes("UNCALIBRATED_SCALE") || b.includes("coordinate transform")).length],
+                            ["Spaces", publishBlockers.filter((b) => b.startsWith("Space '")).length],
+                            ["Openings", publishBlockers.filter((b) => b.startsWith("Opening '")).length],
+                            ["Nav Nodes", publishBlockers.filter((b) => b.startsWith("NavNode '")).length],
+                            ["Nav Edges", publishBlockers.filter((b) => b.startsWith("NavEdge '")).length],
+                            ["Stairs / Vertical", publishBlockers.filter((b) => b.startsWith("VerticalConnector '")).length],
+                            ["QR Anchors", publishBlockers.filter((b) => b.startsWith("QR anchor '")).length],
+                          ].filter(([, c]) => (c as number) > 0);
+                          return counts.map(([label, c]) => (
+                            <span key={label as string} className="pill pill-danger" style={{ fontSize: 11 }}>
+                              {label}: {c}
+                            </span>
+                          ));
+                        })()}
+                      </div>
+                    </div>
+
+                    <div style={{ paddingTop: 8, borderTop: "1px solid rgba(185,28,28,0.18)", display: "flex", flexDirection: "column", gap: 8 }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={siteSignOffConfirmed}
+                          onChange={(e) => setSiteSignOffConfirmed(e.target.checked)}
+                        />
+                        <span>
+                          I have physically verified this floor&apos;s rooms, doors, stairs, and connections on site.
+                        </span>
+                      </label>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                        {allFloors.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={!siteSignOffConfirmed}
+                            onClick={() => handleVerifyFloorOnSite(f.id)}
+                          >
+                            <CheckCircle2 size={13} /> Verify Floor {f.floor_label}
+                          </button>
+                        ))}
+                      </div>
+                      <span style={{ fontSize: 11, opacity: 0.85 }}>
+                        Note: Metric scale (`UNCALIBRATED_SCALE`) still requires a real physical measurement in the 2.5D Viewer calibrator.
+                      </span>
+                    </div>
+
+                    <details style={{ fontSize: 12 }}>
+                      <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                        Show all {publishBlockers.length} blocker details
+                      </summary>
+                      <ul style={{ margin: "6px 0 0", paddingLeft: 18, maxHeight: 220, overflowY: "auto" }}>
+                        {publishBlockers.map((b, i) => <li key={i}>{b}</li>)}
+                      </ul>
+                    </details>
                   </div>
                 ) : (
                   <div className="notice notice-success" style={{ marginBottom: 14 }}>
@@ -2256,6 +2405,13 @@ export function App() {
                       return (
                         <div key={a.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                           <QrCard value={liveVisitorUrl} label={a.short_code} sublabel={sub} />
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${a.verified ? "" : "btn-primary"}`}
+                            onClick={() => handleToggleQrVerified(a.id)}
+                          >
+                            <CheckCircle2 size={13} /> {a.verified ? "Verified (Undo)" : "Mark Scanned & Verified"}
+                          </button>
                           <button
                             className="btn btn-sm"
                             onClick={() =>
