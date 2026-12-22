@@ -40,6 +40,15 @@ export interface DriftEvalInput {
  *
  * Ordinary stationary visitors with healthy sensors are NOT treated as outages.
  */
+export interface DriftCheckpoint {
+  resetAtMonoMs: number | null;
+  distanceSinceResetM: number;
+  interruptionStartedMonoMs: number | null;
+  interruptionCount: number;
+  lastHealthWasInterrupted: boolean;
+  disturbanceStartedMonoMs: number | null;
+}
+
 export class DriftMonitor {
   private readonly thresholds: Required<DriftThresholds>;
 
@@ -153,6 +162,26 @@ export class DriftMonitor {
     this.interruptionCount = 0;
     this.lastHealthWasInterrupted = false;
     this.disturbanceStartedMonoMs = null;
+  }
+
+  captureCheckpoint(): DriftCheckpoint {
+    return {
+      resetAtMonoMs: this.resetAtMonoMs,
+      distanceSinceResetM: this.distanceSinceResetM,
+      interruptionStartedMonoMs: this.interruptionStartedMonoMs,
+      interruptionCount: this.interruptionCount,
+      lastHealthWasInterrupted: this.lastHealthWasInterrupted,
+      disturbanceStartedMonoMs: this.disturbanceStartedMonoMs,
+    };
+  }
+
+  restoreCheckpoint(cp: DriftCheckpoint): void {
+    this.resetAtMonoMs = cp.resetAtMonoMs;
+    this.distanceSinceResetM = cp.distanceSinceResetM;
+    this.interruptionStartedMonoMs = cp.interruptionStartedMonoMs;
+    this.interruptionCount = cp.interruptionCount;
+    this.lastHealthWasInterrupted = cp.lastHealthWasInterrupted;
+    this.disturbanceStartedMonoMs = cp.disturbanceStartedMonoMs;
   }
 
   private checkOutOfBounds(

@@ -158,7 +158,20 @@ export class PositionConfidenceManager {
   }
 
   initialize(initialAccuracyRadiusM: number, initialHeadingAccuracyDeg: number): void {
-    // Convert circular 95% radius back to per-axis 1-sigma position variance.
+    this.covariance = this.buildInitialCovariance(
+      initialAccuracyRadiusM,
+      initialHeadingAccuracyDeg
+    );
+  }
+
+  /**
+   * Pure builder returning a sanitized PSD 3x3 covariance without mutating
+   * live state (used by Phase 5 atomic prepare -> validate -> commit).
+   */
+  buildInitialCovariance(
+    initialAccuracyRadiusM: number,
+    initialHeadingAccuracyDeg: number
+  ): Matrix3 {
     const posSigmaM =
       this.cfg.k95 > 0
         ? Math.max(0, initialAccuracyRadiusM) / this.cfg.k95
@@ -170,11 +183,15 @@ export class PositionConfidenceManager {
     );
     const biasVar = biasSigmaRad * biasSigmaRad;
 
-    this.covariance = sanitizeCovariance([
+    return sanitizeCovariance([
       [posVar, 0, 0],
       [0, posVar, 0],
       [0, 0, biasVar],
     ]);
+  }
+
+  setCovariance(cov: Matrix3 | null): void {
+    this.covariance = cov ? sanitizeCovariance(cloneMatrix3(cov)) : null;
   }
 
   /**

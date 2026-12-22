@@ -1,4 +1,9 @@
-import { HeadingEstimator } from "./HeadingEstimator.ts";
+import {
+  HeadingEstimator,
+  type HeadingCheckpoint,
+  type PrepareHeadingResult,
+  type PreparedHeadingUpdate,
+} from "./HeadingEstimator.ts";
 import type {
   BuildingHeadingCalibration,
   HeadingEstimatorConfig,
@@ -66,6 +71,28 @@ export class HeadingPipeline {
     accuracyDeg = 5.0
   ): void {
     this.estimator.resetToKnownHeading(headingDeg, reference, accuracyDeg);
+    this.emitSnapshot(this.lastMonoMs ?? -Infinity, true);
+  }
+
+  prepareAnchorHeadingUpdate(params: {
+    headingDeg: number;
+    buildingCalibration: BuildingHeadingCalibration;
+    accuracyDeg?: number;
+  }): PrepareHeadingResult {
+    return this.estimator.prepareAnchorHeadingUpdate(params);
+  }
+
+  commitPreparedHeadingUpdate(prepared: PreparedHeadingUpdate): void {
+    this.estimator.commitPreparedHeadingUpdate(prepared);
+    this.emitSnapshot(this.lastMonoMs ?? -Infinity, true);
+  }
+
+  captureCheckpoint(): HeadingCheckpoint {
+    return this.estimator.captureCheckpoint();
+  }
+
+  restoreCheckpoint(cp: HeadingCheckpoint): void {
+    this.estimator.restoreCheckpoint(cp);
     this.emitSnapshot(this.lastMonoMs ?? -Infinity, true);
   }
 

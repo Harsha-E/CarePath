@@ -18,7 +18,8 @@
     "paths": {
       "@contracts": ["../contracts/ts/index.ts"],
       "@contracts/*": ["../contracts/ts/*"],
-      "@schemas/*": ["../contracts/v1/*"]
+      "@schemas/*": ["../contracts/v1/*"],
+      "@fixtures/*": ["../fixtures/*"]
     }
   },
   "include": ["src", "tests", "../contracts/ts/index.ts"]

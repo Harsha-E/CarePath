@@ -3,6 +3,7 @@ import { useSensorController } from "./hooks/useSensorController.ts";
 import { DiagnosticsScreen } from "./screens/DiagnosticsScreen.tsx";
 import { InitScreen } from "./screens/InitScreen.tsx";
 import { LiveTrackingScreen } from "./screens/LiveTrackingScreen.tsx";
+import { QrRelocalizeScreen } from "./screens/QrRelocalizeScreen.tsx";
 
 type TabId = "init" | "live" | "qr" | "diagnostics";
 
@@ -13,6 +14,9 @@ export function App() {
     steps,
     heading,
     positioning,
+    qrDiagnostics,
+    mockAnchors,
+    bundleSourceMode,
     lifecycleState,
     requestPermissions,
     startSensors,
@@ -27,6 +31,8 @@ export function App() {
     clearReorientationFlag,
     initializeManualPin,
     resetPositioning,
+    processPhysicalQr,
+    simulateMockQr,
   } = useSensorController();
 
   return (
@@ -35,7 +41,7 @@ export function App() {
         <div>
           <h1 className="app-title">CarePath Mobile Positioning</h1>
           <p className="app-subtitle">
-            Phase 4 · Sensor Fusion &amp; 2D PDR Positioning
+            Phase 5 · QR Relocalization &amp; Position Correction
           </p>
         </div>
         <span className="badge">Contract v1.0.0</span>
@@ -48,8 +54,9 @@ export function App() {
         </div>
       ) : (
         <div className="banner">
-          Phase 4 active: sensors, steps, heading, sensor fusion, 2D PDR &amp;
-          drift monitoring. QR relocalization arrives in Phase 5.
+          Phase 5 active: sensors, steps, heading, 2D PDR &amp; QR anchor
+          relocalization (mock_fixture mode). Phase 6 platform integration is
+          next.
         </div>
       )}
 
@@ -75,6 +82,17 @@ export function App() {
           />
         ) : null}
 
+        {activeTab === "qr" ? (
+          <QrRelocalizeScreen
+            positioning={positioning}
+            qrDiagnostics={qrDiagnostics}
+            mockAnchors={mockAnchors}
+            sourceMode={bundleSourceMode}
+            onProcessPhysicalQr={processPhysicalQr}
+            onSimulateMockQr={simulateMockQr}
+          />
+        ) : null}
+
         {activeTab === "diagnostics" ? (
           <DiagnosticsScreen
             diagnostics={diagnostics}
@@ -89,21 +107,6 @@ export function App() {
             onAlignWalkingHeading={alignWalkingHeading}
             onClearReorientationFlag={clearReorientationFlag}
           />
-        ) : null}
-
-        {activeTab === "qr" ? (
-          <section className="card">
-            <div className="card-header">
-              <h2 className="card-title">QR Relocalization</h2>
-              <span className="badge warn">Phase 5</span>
-            </div>
-            <p className="muted">
-              On-demand camera scanning (native <code>BarcodeDetector</code>{" "}
-              with approved <code>jsqr</code> fallback), CarePath{" "}
-              <code>qr_payload</code> validation, and anchor drift correction
-              will be implemented in Phase 5.
-            </p>
-          </section>
         ) : null}
       </main>
 

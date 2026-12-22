@@ -23,16 +23,22 @@ export {
   type NavNode,
   type NavNodeKind,
   type NavigationGraph,
+  type Opening,
+  type POI,
   type Point2D,
+  type Polygon2D,
   type PositionEstimate,
   type PositionSource,
   type PositioningAdapter,
   type QrAnchor,
   type QrAnchorCollection,
+  type Ring2D,
   type SearchIndex,
   type SearchIndexEntry,
+  type Space,
   type VerticalConnector,
   type VerticalConnectorStop,
+  type Wall,
 } from "@contracts";
 
 /**

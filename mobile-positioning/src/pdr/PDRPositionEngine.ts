@@ -35,6 +35,11 @@ export function roundMm(value: number): number {
  *   x_next = x + L * sin(theta_rad)
  *   y_next = y + L * cos(theta_rad)
  */
+export interface EngineCheckpoint {
+  state: InternalPoseState | null;
+  totalStepsPropagated: number;
+}
+
 export class PDRPositionEngine {
   private state: InternalPoseState | null = null;
   private totalStepsPropagated = 0;
@@ -179,6 +184,86 @@ export class PDRPositionEngine {
 
   reset(): void {
     this.state = null;
+    this.totalStepsPropagated = 0;
+  }
+
+  captureCheckpoint(): EngineCheckpoint {
+    return {
+      state: this.state
+        ? {
+            ...this.state,
+            floorBoundsM: this.state.floorBoundsM
+              ? { ...this.state.floorBoundsM }
+              : null,
+          }
+        : null,
+      totalStepsPropagated: this.totalStepsPropagated,
+    };
+  }
+
+  restoreCheckpoint(cp: EngineCheckpoint): void {
+    this.state = cp.state
+      ? {
+          ...cp.state,
+          floorBoundsM: cp.state.floorBoundsM
+            ? { ...cp.state.floorBoundsM }
+            : null,
+        }
+      : null;
+    this.totalStepsPropagated = cp.totalStepsPropagated;
+  }
+
+  validateInitParams(params: PoseInitParams): void {
+    if (
+      !isValidOpaqueId(params.facilityId) ||
+      !isValidOpaqueId(params.versionId) ||
+      !isValidOpaqueId(params.buildingId) ||
+      !isValidOpaqueId(params.floorId)
+    ) {
+      throw new RangeError(
+        "Requires valid OpaqueId facilityId, versionId, buildingId, and floorId (2-128 chars)."
+      );
+    }
+    if (
+      !Number.isFinite(params.x) ||
+      !Number.isFinite(params.y) ||
+      !Number.isFinite(params.zM)
+    ) {
+      throw new RangeError("Requires finite x, y, and zM coordinates.");
+    }
+    if (!Number.isFinite(params.headingDeg)) {
+      throw new RangeError("Requires a finite headingDeg.");
+    }
+    if (!Number.isFinite(params.accuracyRadiusM) || params.accuracyRadiusM < 0) {
+      throw new RangeError("Requires non-negative accuracyRadiusM.");
+    }
+    if (
+      !Number.isFinite(params.headingAccuracyDeg) ||
+      params.headingAccuracyDeg < 0 ||
+      params.headingAccuracyDeg > 180
+    ) {
+      throw new RangeError("Requires headingAccuracyDeg within [0, 180].");
+    }
+    if (params.floorBoundsM) {
+      const b = params.floorBoundsM;
+      if (
+        !Number.isFinite(b.min_x) ||
+        !Number.isFinite(b.min_y) ||
+        !Number.isFinite(b.max_x) ||
+        !Number.isFinite(b.max_y) ||
+        b.max_x < b.min_x ||
+        b.max_y < b.min_y
+      ) {
+        throw new RangeError("Received invalid floorBoundsM.");
+      }
+    }
+  }
+
+  commitPreparedPose(state: InternalPoseState): void {
+    this.state = {
+      ...state,
+      floorBoundsM: state.floorBoundsM ? { ...state.floorBoundsM } : null,
+    };
     this.totalStepsPropagated = 0;
   }
 }

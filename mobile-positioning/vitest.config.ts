@@ -8,6 +8,7 @@ export default defineConfig({
     alias: {
       "@contracts": path.resolve(repoRoot, "contracts/ts/index.ts"),
       "@schemas": path.resolve(repoRoot, "contracts/v1"),
+      "@fixtures": path.resolve(repoRoot, "fixtures"),
     },
   },
   test: {

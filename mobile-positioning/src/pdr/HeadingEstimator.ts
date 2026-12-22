@@ -93,6 +93,38 @@ interface TiltRecord {
   gammaDeg: number;
 }
 
+export interface HeadingCheckpoint {
+  buildingCal: BuildingHeadingCalibration;
+  deviceHeadingDeg: number | null;
+  walkingHeadingDeg: number | null;
+  walkingOffsetDeg: number;
+  headingReference: HeadingReference;
+  headingAccuracyDeg: number | null;
+  magneticHealth: MagneticHealth;
+  magneticFieldCheck: MagneticFieldCheck;
+  disturbanceReason: string | null;
+  reorientationUntilMonoMs: number;
+  reorientationReason: string | null;
+  lastAcceptedCompassDeg: number | null;
+  lastAcceptedCompassMonoMs: number | null;
+  gyroDeltaSinceLastCompassDeg: number;
+}
+
+export interface PreparedHeadingUpdate {
+  readonly buildingCal: Readonly<BuildingHeadingCalibration>;
+  readonly deviceHeadingDeg: number;
+  readonly walkingHeadingDeg: number;
+  readonly walkingOffsetDeg: number;
+  readonly headingReference: HeadingReference;
+  readonly headingAccuracyDeg: number;
+  readonly magneticHealth: MagneticHealth;
+  readonly disturbanceReason: string | null;
+}
+
+export type PrepareHeadingResult =
+  | { ok: true; prepared: PreparedHeadingUpdate }
+  | { ok: false; reason: string };
+
 /**
  * Estimates device heading and separate visitor walking heading using:
  * 1. Tilt-compensated world-up gyroscope yaw integration (CarePath CW positive).
@@ -257,6 +289,125 @@ export class HeadingEstimator {
     this.lastAcceptedCompassDeg = null;
     this.lastAcceptedCompassMonoMs = null;
     this.gyroDeltaSinceLastCompassDeg = 0;
+  }
+
+  /**
+   * Prepare an immutable heading update from a resolved QR anchor WITHOUT
+   * mutating live state. Used by Phase 5 atomic prepare -> validate -> commit.
+   *
+   * Note: `headingDeg` from `visitorHeadingFromQrAnchor()` is strictly a
+   * nominal facing estimate (not verified body/walking direction) and keeps
+   * conservative 15° default uncertainty so subsequent gyro/PDR updates refine it.
+   */
+  prepareAnchorHeadingUpdate(params: {
+    headingDeg: number;
+    buildingCalibration: BuildingHeadingCalibration;
+    accuracyDeg?: number;
+  }): PrepareHeadingResult {
+    if (!Number.isFinite(params.headingDeg)) {
+      return { ok: false, reason: "Anchor headingDeg must be finite." };
+    }
+    const acc = params.accuracyDeg ?? 15.0;
+    if (!Number.isFinite(acc) || acc < 0 || acc > this.cfg.maxHeadingAccuracyDeg) {
+      return {
+        ok: false,
+        reason: `Anchor heading accuracyDeg must be within [0, ${this.cfg.maxHeadingAccuracyDeg}].`,
+      };
+    }
+    const cal = params.buildingCalibration;
+    if (
+      typeof cal.northOffsetVerified !== "boolean" ||
+      !Number.isFinite(cal.trueNorthOffsetDeg) ||
+      !Number.isFinite(cal.magneticDeclinationDeg)
+    ) {
+      return { ok: false, reason: "Building heading calibration is invalid." };
+    }
+
+    const safeHeading = normalizeHeadingDeg(params.headingDeg);
+    // Preserve Phase 3 safety: only advertise "facility" headingReference when
+    // building.north_offset_verified is true so unverified magnetic compass
+    // readings are never treated as Facility North.
+    const safeRef: HeadingReference = cal.northOffsetVerified
+      ? "facility"
+      : "relative";
+
+    const nextDeviceHeading =
+      this.deviceHeadingDeg === null ? safeHeading : this.deviceHeadingDeg;
+    const nextWalkingOffset =
+      this.deviceHeadingDeg === null
+        ? 0
+        : shortestSignedAngleDeg(this.deviceHeadingDeg, safeHeading);
+
+    const prepared: PreparedHeadingUpdate = Object.freeze({
+      buildingCal: Object.freeze({ ...cal }),
+      deviceHeadingDeg: nextDeviceHeading,
+      walkingHeadingDeg: safeHeading,
+      walkingOffsetDeg: nextWalkingOffset,
+      headingReference: safeRef,
+      headingAccuracyDeg: clamp(acc, 0, this.cfg.maxHeadingAccuracyDeg),
+      magneticHealth: cal.northOffsetVerified
+        ? "unavailable"
+        : "uncalibrated_building",
+      disturbanceReason: cal.northOffsetVerified
+        ? null
+        : "Building true_north_offset_deg is unverified.",
+    });
+    return { ok: true, prepared };
+  }
+
+  /**
+   * Commit a previously prepared and validated heading update.
+   */
+  commitPreparedHeadingUpdate(prepared: PreparedHeadingUpdate): void {
+    this.buildingCal = { ...prepared.buildingCal };
+    this.deviceHeadingDeg = prepared.deviceHeadingDeg;
+    this.walkingHeadingDeg = prepared.walkingHeadingDeg;
+    this.walkingOffsetDeg = prepared.walkingOffsetDeg;
+    this.headingReference = prepared.headingReference;
+    this.headingAccuracyDeg = prepared.headingAccuracyDeg;
+    this.magneticHealth = prepared.magneticHealth;
+    this.disturbanceReason = prepared.disturbanceReason;
+    this.reorientationReason = null;
+    this.reorientationUntilMonoMs = -Infinity;
+    this.lastAcceptedCompassDeg = null;
+    this.lastAcceptedCompassMonoMs = null;
+    this.gyroDeltaSinceLastCompassDeg = 0;
+  }
+
+  captureCheckpoint(): HeadingCheckpoint {
+    return {
+      buildingCal: { ...this.buildingCal },
+      deviceHeadingDeg: this.deviceHeadingDeg,
+      walkingHeadingDeg: this.walkingHeadingDeg,
+      walkingOffsetDeg: this.walkingOffsetDeg,
+      headingReference: this.headingReference,
+      headingAccuracyDeg: this.headingAccuracyDeg,
+      magneticHealth: this.magneticHealth,
+      magneticFieldCheck: this.magneticFieldCheck,
+      disturbanceReason: this.disturbanceReason,
+      reorientationUntilMonoMs: this.reorientationUntilMonoMs,
+      reorientationReason: this.reorientationReason,
+      lastAcceptedCompassDeg: this.lastAcceptedCompassDeg,
+      lastAcceptedCompassMonoMs: this.lastAcceptedCompassMonoMs,
+      gyroDeltaSinceLastCompassDeg: this.gyroDeltaSinceLastCompassDeg,
+    };
+  }
+
+  restoreCheckpoint(cp: HeadingCheckpoint): void {
+    this.buildingCal = { ...cp.buildingCal };
+    this.deviceHeadingDeg = cp.deviceHeadingDeg;
+    this.walkingHeadingDeg = cp.walkingHeadingDeg;
+    this.walkingOffsetDeg = cp.walkingOffsetDeg;
+    this.headingReference = cp.headingReference;
+    this.headingAccuracyDeg = cp.headingAccuracyDeg;
+    this.magneticHealth = cp.magneticHealth;
+    this.magneticFieldCheck = cp.magneticFieldCheck;
+    this.disturbanceReason = cp.disturbanceReason;
+    this.reorientationUntilMonoMs = cp.reorientationUntilMonoMs;
+    this.reorientationReason = cp.reorientationReason;
+    this.lastAcceptedCompassDeg = cp.lastAcceptedCompassDeg;
+    this.lastAcceptedCompassMonoMs = cp.lastAcceptedCompassMonoMs;
+    this.gyroDeltaSinceLastCompassDeg = cp.gyroDeltaSinceLastCompassDeg;
   }
 
   /**

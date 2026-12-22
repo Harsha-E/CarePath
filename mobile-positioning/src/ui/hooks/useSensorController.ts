@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { QrAnchor } from "../../contracts/reexports.ts";
 import { HeadingPipeline } from "../../pdr/HeadingPipeline.ts";
 import { PositioningPipeline } from "../../pdr/PositioningPipeline.ts";
 import { StepPipeline } from "../../pdr/StepPipeline.ts";
+import {
+  MOCK_MANIFEST_URL,
+  MockBundleProvider,
+} from "../../qr/MockBundleProvider.ts";
+import { PositionCorrectionManager } from "../../qr/PositionCorrectionManager.ts";
+import { QRAnchorResolver } from "../../qr/QRAnchorResolver.ts";
 import { SensorManager } from "../../sensors/SensorManager.ts";
 import type {
   HeadingReference,
@@ -12,6 +19,10 @@ import type {
   PoseInitParams,
   PositioningPipelineSnapshot,
 } from "../../types/pdr.ts";
+import type {
+  AnchorCorrectionResult,
+  QrRelocalizationDiagnostics,
+} from "../../types/qr.ts";
 import type { SensorDiagnosticsSnapshot } from "../../types/sensors.ts";
 import type {
   StepCalibrationResult,
@@ -23,6 +34,9 @@ export interface SensorControllerState {
   steps: StepPipelineSnapshot;
   heading: HeadingSnapshot;
   positioning: PositioningPipelineSnapshot;
+  qrDiagnostics: QrRelocalizationDiagnostics;
+  mockAnchors: ReadonlyArray<QrAnchor>;
+  bundleSourceMode: "mock_fixture" | "live_bundle" | "none";
   lifecycleState: PositioningLifecycleState;
   requestPermissions: () => Promise<void>;
   startSensors: () => void;
@@ -37,6 +51,8 @@ export interface SensorControllerState {
   clearReorientationFlag: () => void;
   initializeManualPin: (params: PoseInitParams) => void;
   resetPositioning: () => void;
+  processPhysicalQr: (rawText: string) => AnchorCorrectionResult;
+  simulateMockQr: (anchor: QrAnchor) => AnchorCorrectionResult;
 }
 
 function deriveOverallLifecycle(
@@ -78,18 +94,25 @@ export function useSensorController(): SensorControllerState {
   const stepPipelineRef = useRef<StepPipeline | null>(null);
   const headingPipelineRef = useRef<HeadingPipeline | null>(null);
   const positioningPipelineRef = useRef<PositioningPipeline | null>(null);
+  const bundleProviderRef = useRef<MockBundleProvider | null>(null);
+  const correctionManagerRef = useRef<PositionCorrectionManager | null>(null);
 
-  if (!managerRef.current) {
-    managerRef.current = new SensorManager();
-  }
-  if (!stepPipelineRef.current) {
-    stepPipelineRef.current = new StepPipeline();
-  }
-  if (!headingPipelineRef.current) {
-    headingPipelineRef.current = new HeadingPipeline();
-  }
+  if (!managerRef.current) managerRef.current = new SensorManager();
+  if (!stepPipelineRef.current) stepPipelineRef.current = new StepPipeline();
+  if (!headingPipelineRef.current) headingPipelineRef.current = new HeadingPipeline();
   if (!positioningPipelineRef.current) {
     positioningPipelineRef.current = new PositioningPipeline();
+  }
+  if (!bundleProviderRef.current) {
+    bundleProviderRef.current = new MockBundleProvider();
+  }
+  if (!correctionManagerRef.current) {
+    const resolver = new QRAnchorResolver(bundleProviderRef.current);
+    correctionManagerRef.current = new PositionCorrectionManager({
+      resolver,
+      positioningPipeline: positioningPipelineRef.current,
+      headingPipeline: headingPipelineRef.current,
+    });
   }
 
   const [diagnostics, setDiagnostics] = useState<SensorDiagnosticsSnapshot>(() =>
@@ -104,12 +127,27 @@ export function useSensorController(): SensorControllerState {
   const [positioning, setPositioning] = useState<PositioningPipelineSnapshot>(
     () => positioningPipelineRef.current!.getSnapshot()
   );
+  const [qrDiagnostics, setQrDiagnostics] = useState<QrRelocalizationDiagnostics>(
+    () => correctionManagerRef.current!.getDiagnostics()
+  );
+  const [bundleSourceMode, setBundleSourceMode] = useState<
+    "mock_fixture" | "live_bundle" | "none"
+  >("none");
+  const mockAnchors = useMemo(
+    () => bundleProviderRef.current!.getMockAnchors(),
+    []
+  );
 
   useEffect(() => {
     const manager = managerRef.current!;
     const stepPipeline = stepPipelineRef.current!;
     const headingPipeline = headingPipelineRef.current!;
     const positioningPipeline = positioningPipelineRef.current!;
+    const bundleProvider = bundleProviderRef.current!;
+
+    void bundleProvider.loadBundle(MOCK_MANIFEST_URL).then((bundle) => {
+      setBundleSourceMode(bundle.sourceMode);
+    });
 
     const unsubPositioning = positioningPipeline.subscribe({
       onSnapshot: (snapshot) => setPositioning(snapshot),
@@ -166,7 +204,6 @@ export function useSensorController(): SensorControllerState {
       unsubHeading();
       unsubSteps();
       unsubPositioning();
-      // Stop acquisition on cleanup (safe across React 18 StrictMode double-mount).
       manager.stop();
     };
   }, []);
@@ -181,7 +218,6 @@ export function useSensorController(): SensorControllerState {
 
   const stopSensors = useCallback(() => {
     managerRef.current!.stop();
-    // Clear in-memory trajectory history on Stop per Section 14.
     positioningPipelineRef.current!.clearTrajectory();
   }, []);
 
@@ -221,8 +257,6 @@ export function useSensorController(): SensorControllerState {
   }, []);
 
   const initializeManualPin = useCallback((params: PoseInitParams) => {
-    // Validate and initialize pose BEFORE mutating heading state so invalid
-    // manual inputs never corrupt the active heading estimator.
     positioningPipelineRef.current!.initializePose(params);
     headingPipelineRef.current!.resetToKnownHeading(
       params.headingDeg,
@@ -235,6 +269,27 @@ export function useSensorController(): SensorControllerState {
     positioningPipelineRef.current!.reset();
     stepPipelineRef.current!.reset();
     headingPipelineRef.current!.reset();
+    correctionManagerRef.current!.resetDiagnostics();
+    setQrDiagnostics(correctionManagerRef.current!.getDiagnostics());
+  }, []);
+
+  const processPhysicalQr = useCallback((rawText: string) => {
+    const res = correctionManagerRef.current!.processRawScan(
+      rawText,
+      "physical_camera"
+    );
+    setQrDiagnostics(correctionManagerRef.current!.getDiagnostics());
+    return res;
+  }, []);
+
+  const simulateMockQr = useCallback((anchor: QrAnchor) => {
+    // Pass exact fixture qr_payload through the identical production parser/resolver/transaction path.
+    const res = correctionManagerRef.current!.processRawScan(
+      JSON.stringify(anchor.qr_payload),
+      "mock_fixture"
+    );
+    setQrDiagnostics(correctionManagerRef.current!.getDiagnostics());
+    return res;
   }, []);
 
   const lifecycleState = useMemo(
@@ -247,6 +302,9 @@ export function useSensorController(): SensorControllerState {
     steps,
     heading,
     positioning,
+    qrDiagnostics,
+    mockAnchors,
+    bundleSourceMode,
     lifecycleState,
     requestPermissions,
     startSensors,
@@ -261,5 +319,7 @@ export function useSensorController(): SensorControllerState {
     clearReorientationFlag,
     initializeManualPin,
     resetPositioning,
+    processPhysicalQr,
+    simulateMockQr,
   };
 }

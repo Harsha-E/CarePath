@@ -1,25 +1,85 @@
 import {
   SCHEMA_VERSION,
   normalizeHeadingDeg,
+  type Bounds2D,
   type PositionEstimate,
 } from "../contracts/reexports.ts";
 import { mapLifecycleToContractStatus } from "../types/lifecycle.ts";
 import type {
   ConfidenceConfig,
   DriftThresholds,
+  InternalPoseState,
+  Matrix3,
   Phase4Diagnostics,
   PoseInitParams,
   PositioningPipelineSnapshot,
   SensorFusionConfig,
   TrajectoryPoint,
 } from "../types/pdr.ts";
-import type { HeadingSnapshot } from "../types/heading.ts";
+import type { HeadingReference, HeadingSnapshot } from "../types/heading.ts";
 import type { SensorStreamHealth } from "../types/sensors.ts";
 import type { StepEvent, StepLengthEstimate } from "../types/steps.ts";
-import { DriftMonitor } from "./DriftMonitor.ts";
-import { PDRPositionEngine, roundMm } from "./PDRPositionEngine.ts";
-import { PositionConfidenceManager } from "./PositionConfidenceManager.ts";
+import { DriftMonitor, type DriftCheckpoint } from "./DriftMonitor.ts";
+import {
+  PDRPositionEngine,
+  roundMm,
+  type EngineCheckpoint,
+} from "./PDRPositionEngine.ts";
+import {
+  PositionConfidenceManager,
+  isPositiveSemidefinite3x3,
+} from "./PositionConfidenceManager.ts";
 import { SensorFusion } from "./SensorFusion.ts";
+
+export interface AnchorCorrectionParams {
+  facilityId: string;
+  versionId: string;
+  buildingId: string;
+  floorId: string;
+  anchorId: string;
+  x: number;
+  y: number;
+  zM: number;
+  headingDeg: number;
+  headingReference: HeadingReference;
+  accuracyRadiusM: number;
+  headingAccuracyDeg: number;
+  floorBoundsM?: Bounds2D | null;
+  allowFacilitySwitch?: boolean;
+  timestampMonotonicMs?: number;
+  timestampUtcMs?: number;
+}
+
+export interface PreparedPositionCorrection {
+  readonly nextPose: Readonly<InternalPoseState>;
+  readonly preparedCovariance: Matrix3;
+  readonly previousFloorId: string | null;
+  readonly floorChanged: boolean;
+  readonly residualM: number | null;
+  readonly nextTrajectory: ReadonlyArray<TrajectoryPoint>;
+  readonly nowMonoMs: number;
+  readonly nowUtcMs: number;
+}
+
+export type PreparePositionResult =
+  | { ok: true; prepared: PreparedPositionCorrection }
+  | { ok: false; code: "VALIDATION_FAILED" | "FACILITY_MISMATCH"; reason: string };
+
+export interface PositioningCheckpoint {
+  engine: EngineCheckpoint;
+  covariance: Matrix3 | null;
+  drift: DriftCheckpoint;
+  trajectory: TrajectoryPoint[];
+  sequence: number;
+  lastSensorHealth: SensorStreamHealth;
+  lastHeading: HeadingSnapshot;
+  lastCadenceSpm: number;
+  lastStepQuality: number | null;
+  lastWalkingState: string;
+  lastFusionRejectionReason: string | null;
+  lastEmitMonoMs: number;
+  versionMismatchReason: string | null;
+}
 
 export interface PositioningPipelineOptions {
   fusionConfig?: SensorFusionConfig;
@@ -87,6 +147,7 @@ export class PositioningPipeline {
   private lastWalkingState: string = "stationary";
   private lastFusionRejectionReason: string | null = null;
   private lastEmitMonoMs = -Infinity;
+  private versionMismatchReason: string | null = null;
 
   constructor(options: PositioningPipelineOptions = {}) {
     this.fusion = new SensorFusion(options.fusionConfig);
@@ -232,6 +293,7 @@ export class PositioningPipeline {
     this.lastCadenceSpm = 0;
     this.lastWalkingState = "stationary";
     this.lastFusionRejectionReason = null;
+    this.versionMismatchReason = null;
     this.sequence = 0;
     this.lastEmitMonoMs = -Infinity;
     const nowMono = this.nowMonotonicMs();
@@ -245,6 +307,249 @@ export class PositioningPipeline {
       nowMonoMs ?? this.nowMonotonicMs(),
       nowUtcMs ?? this.nowUtcMs()
     );
+  }
+
+  /**
+   * Prepare an immutable QR anchor correction without mutating ANY live state.
+   * Part of Phase 5's atomic prepare -> validate -> commit transaction.
+   */
+  prepareAnchorCorrection(params: AnchorCorrectionParams): PreparePositionResult {
+    if (
+      typeof params.anchorId !== "string" ||
+      params.anchorId.trim().length < 2 ||
+      params.anchorId.trim().length > 128 ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(params.anchorId.trim())
+    ) {
+      return {
+        ok: false,
+        code: "VALIDATION_FAILED",
+        reason: "anchorId must be a valid CarePath OpaqueId.",
+      };
+    }
+
+    const initParams: PoseInitParams = {
+      facilityId: params.facilityId,
+      versionId: params.versionId,
+      buildingId: params.buildingId,
+      floorId: params.floorId,
+      x: params.x,
+      y: params.y,
+      zM: params.zM,
+      headingDeg: params.headingDeg,
+      headingReference: params.headingReference,
+      accuracyRadiusM: params.accuracyRadiusM,
+      headingAccuracyDeg: params.headingAccuracyDeg,
+      source: "qr_anchor",
+      lastAnchorId: params.anchorId.trim(),
+      floorBoundsM: params.floorBoundsM ?? null,
+    };
+
+    try {
+      this.engine.validateInitParams(initParams);
+    } catch (err) {
+      return {
+        ok: false,
+        code: "VALIDATION_FAILED",
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const cur = this.engine.getState();
+    if (
+      cur &&
+      !params.allowFacilitySwitch &&
+      cur.facilityId !== params.facilityId.trim()
+    ) {
+      return {
+        ok: false,
+        code: "FACILITY_MISMATCH",
+        reason: `Anchor facility '${params.facilityId}' differs from active facility '${cur.facilityId}'.`,
+      };
+    }
+
+    let preparedCovariance: Matrix3;
+    try {
+      preparedCovariance = this.confidence.buildInitialCovariance(
+        params.accuracyRadiusM,
+        params.headingAccuracyDeg
+      );
+      if (!isPositiveSemidefinite3x3(preparedCovariance)) {
+        return {
+          ok: false,
+          code: "VALIDATION_FAILED",
+          reason: "Prepared covariance failed PSD check.",
+        };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        code: "VALIDATION_FAILED",
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const nowMonoMs = params.timestampMonotonicMs ?? this.nowMonotonicMs();
+    const nowUtcMs = Math.max(0, Math.round(params.timestampUtcMs ?? this.nowUtcMs()));
+
+    const previousFloorId = cur?.floorId ?? null;
+    const floorChanged =
+      cur !== null &&
+      (cur.buildingId !== params.buildingId.trim() ||
+        cur.floorId !== params.floorId.trim());
+    const residualM =
+      cur !== null && !floorChanged
+        ? Math.round(
+            Math.hypot(params.x - cur.x, params.y - cur.y) * 1000
+          ) / 1000
+        : null;
+
+    const nextPose: InternalPoseState = Object.freeze({
+      facilityId: params.facilityId.trim(),
+      versionId: params.versionId.trim(),
+      buildingId: params.buildingId.trim(),
+      floorId: params.floorId.trim(),
+      x: params.x,
+      y: params.y,
+      zM: params.zM,
+      headingDeg: normalizeHeadingDeg(params.headingDeg),
+      headingReference: params.headingReference,
+      source: "qr_anchor",
+      initializedSource: "qr_anchor",
+      lastAnchorId: params.anchorId.trim(),
+      floorBoundsM: params.floorBoundsM
+        ? Object.freeze({ ...params.floorBoundsM })
+        : null,
+      initializedAtMonoMs: nowMonoMs,
+      initializedAtUtcMs: nowUtcMs,
+      initialAccuracyRadiusM: params.accuracyRadiusM,
+      initialHeadingAccuracyDeg: params.headingAccuracyDeg,
+    });
+
+    const nextTrajectory: ReadonlyArray<TrajectoryPoint> = Object.freeze([
+      Object.freeze({
+        x: roundMm(params.x),
+        y: roundMm(params.y),
+        timestampUtcMs: nowUtcMs,
+      }),
+    ]);
+
+    return {
+      ok: true,
+      prepared: Object.freeze({
+        nextPose,
+        preparedCovariance,
+        previousFloorId,
+        floorChanged,
+        residualM,
+        nextTrajectory,
+        nowMonoMs,
+        nowUtcMs,
+      }),
+    };
+  }
+
+  /**
+   * Commit a previously prepared and validated QR anchor correction.
+   * On cross-floor transitions, emits a transient `floor_transition` estimate
+   * carrying `target_floor_id` before committing the settled new-floor pose.
+   */
+  commitPreparedAnchorCorrection(
+    prepared: PreparedPositionCorrection
+  ): PositioningPipelineSnapshot {
+    if (prepared.floorChanged && prepared.previousFloorId) {
+      const transitionSnap = this.buildSnapshot(
+        prepared.nowMonoMs,
+        prepared.nowUtcMs
+      );
+      const transEstimate: PositionEstimate = {
+        ...transitionSnap.estimate,
+        target_floor_id: prepared.nextPose.floorId,
+        status: "floor_transition",
+      };
+      this.emitSnapshot(
+        {
+          estimate: transEstimate,
+          diagnostics: {
+            ...transitionSnap.diagnostics,
+            lifecycleState: "FLOOR_TRANSITION",
+          },
+        },
+        prepared.nowMonoMs,
+        true
+      );
+    }
+
+    this.versionMismatchReason = null;
+    this.engine.commitPreparedPose(prepared.nextPose);
+    this.confidence.setCovariance(prepared.preparedCovariance);
+    this.drift.onInitialize(prepared.nowMonoMs);
+    this.trajectory = prepared.nextTrajectory.map((p) => ({ ...p }));
+    this.lastFusionRejectionReason = null;
+    this.lastHeading = {
+      ...this.lastHeading,
+      walkingHeadingDeg: prepared.nextPose.headingDeg,
+      headingReference: prepared.nextPose.headingReference,
+      headingAccuracyDeg: prepared.nextPose.initialHeadingAccuracyDeg,
+    };
+
+    const snap = this.buildSnapshot(prepared.nowMonoMs, prepared.nowUtcMs);
+    return this.emitSnapshot(snap, prepared.nowMonoMs, true);
+  }
+
+  applyAnchorCorrection(params: AnchorCorrectionParams):
+    | { ok: true; snapshot: PositioningPipelineSnapshot; prepared: PreparedPositionCorrection }
+    | { ok: false; code: "VALIDATION_FAILED" | "FACILITY_MISMATCH"; reason: string } {
+    const prep = this.prepareAnchorCorrection(params);
+    if (!prep.ok) return prep;
+    const snapshot = this.commitPreparedAnchorCorrection(prep.prepared);
+    return { ok: true, snapshot, prepared: prep.prepared };
+  }
+
+  setVersionMismatch(reason: string): PositioningPipelineSnapshot {
+    this.versionMismatchReason = reason;
+    const nowMono = this.nowMonotonicMs();
+    const snap = this.buildSnapshot(nowMono, this.nowUtcMs());
+    return this.emitSnapshot(snap, nowMono, true);
+  }
+
+  captureCheckpoint(): PositioningCheckpoint {
+    return {
+      engine: this.engine.captureCheckpoint(),
+      covariance: this.confidence.getCovariance(),
+      drift: this.drift.captureCheckpoint(),
+      trajectory: this.trajectory.map((p) => ({ ...p })),
+      sequence: this.sequence,
+      lastSensorHealth: this.lastSensorHealth,
+      lastHeading: {
+        ...this.lastHeading,
+        gyroBiasRadPerSec: { ...this.lastHeading.gyroBiasRadPerSec },
+      },
+      lastCadenceSpm: this.lastCadenceSpm,
+      lastStepQuality: this.lastStepQuality,
+      lastWalkingState: this.lastWalkingState,
+      lastFusionRejectionReason: this.lastFusionRejectionReason,
+      lastEmitMonoMs: this.lastEmitMonoMs,
+      versionMismatchReason: this.versionMismatchReason,
+    };
+  }
+
+  restoreCheckpoint(cp: PositioningCheckpoint): void {
+    this.engine.restoreCheckpoint(cp.engine);
+    this.confidence.setCovariance(cp.covariance);
+    this.drift.restoreCheckpoint(cp.drift);
+    this.trajectory = cp.trajectory.map((p) => ({ ...p }));
+    this.sequence = cp.sequence;
+    this.lastSensorHealth = cp.lastSensorHealth;
+    this.lastHeading = {
+      ...cp.lastHeading,
+      gyroBiasRadPerSec: { ...cp.lastHeading.gyroBiasRadPerSec },
+    };
+    this.lastCadenceSpm = cp.lastCadenceSpm;
+    this.lastStepQuality = cp.lastStepQuality;
+    this.lastWalkingState = cp.lastWalkingState;
+    this.lastFusionRejectionReason = cp.lastFusionRejectionReason;
+    this.lastEmitMonoMs = cp.lastEmitMonoMs;
+    this.versionMismatchReason = cp.versionMismatchReason;
   }
 
   private pushTrajectoryPoint(pt: TrajectoryPoint): void {
@@ -275,8 +580,12 @@ export class PositioningPipeline {
       nowMonoMs,
     });
 
-    const contractStatus = mapLifecycleToContractStatus(driftSnap.lifecycleState);
-    const isLost = contractStatus === "lost";
+    const effectiveLifecycle = this.versionMismatchReason
+      ? "VERSION_MISMATCH"
+      : driftSnap.lifecycleState;
+    const contractStatus = mapLifecycleToContractStatus(effectiveLifecycle);
+    const isLost =
+      contractStatus === "lost" || contractStatus === "version_mismatch";
     const confidence = isLost
       ? 0
       : this.confidence.getConfidence({
@@ -330,7 +639,7 @@ export class PositioningPipeline {
     };
 
     const diagnostics: Phase4Diagnostics = {
-      lifecycleState: driftSnap.lifecycleState,
+      lifecycleState: effectiveLifecycle,
       isInitialized: state !== null,
       initializedSource: state?.initializedSource ?? null,
       activeSource: estimate.source,

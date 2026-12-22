@@ -242,13 +242,19 @@ export function LiveTrackingScreen({
 
   return (
     <>
-      {pdr.initializedSource === "manual_pin" || !pdr.isInitialized ? (
+      {pdr.initializedSource === "qr_anchor" ? (
+        <div className="banner">
+          QR ANCHOR REFERENCE ({estimate.last_anchor_id ?? "—"}) — anchor/NavNode
+          reference (not exact camera position; nominal facing heading refined by
+          gyro/PDR)
+        </div>
+      ) : (
         <div className="banner">MANUAL START — NOT QR VERIFIED</div>
-      ) : null}
+      )}
 
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">Live 2D Positioning (Phase 4)</h2>
+          <h2 className="card-title">Live 2D Positioning (Phases 4–5)</h2>
           <span className={lifecycleBadgeClass(pdr.lifecycleState)}>
             {pdr.lifecycleState}
           </span>
