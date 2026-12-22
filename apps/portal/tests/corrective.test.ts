@@ -207,6 +207,26 @@ test("GVP calibrated north (20.5 deg) and scale clear all 3x2 scale/north blocki
   );
 });
 
+test("GVP QR anchors stay aligned to facility_id and version_id after upgrade", () => {
+  const stale = structuredClone(gvp);
+  stale.qr_anchors_draft.anchors[0]!.qr_payload.ver = "ver_0000_old";
+  stale.qr_anchors_draft.anchors[0]!.qr_payload.fac = "fac_wrong";
+  stale.qr_anchors_draft.anchors[0]!.verified = true;
+  const up = upgradeLegacyGvpProject(stale);
+  assert.equal(up.changed, true);
+  const a0 = up.project.qr_anchors_draft.anchors[0]!;
+  assert.equal(a0.qr_payload.fac, up.project.draft.facility_id);
+  assert.equal(a0.qr_payload.ver, up.project.draft.version_id);
+  const resolved = resolvePortalQrAnchor({
+    facilityId: up.project.draft.facility_id,
+    bundleVersionId: up.project.draft.version_id,
+    qrAnchors: up.project.qr_anchors_draft,
+    scannedCode: a0.short_code,
+  });
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.anchor?.short_code, a0.short_code);
+});
+
 // 5. Offline SW security invariant
 test("Service worker forbids caching private drafts and Firestore/Auth endpoints", () => {
   const sw = fs.readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");

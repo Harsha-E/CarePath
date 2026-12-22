@@ -217,9 +217,25 @@ export async function publishProjectSnapshot(
     version_id: versionId,
     validation: report.navValidation,
   };
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "https://care-path.pages.dev";
+
   const qrAnchors = {
     ...structuredClone(project.qr_anchors_draft),
+    facility_id: facility.facility_id,
     version_id: versionId,
+    anchors: project.qr_anchors_draft.anchors.map((a) => ({
+      ...structuredClone(a),
+      qr_url: `${origin}/?visit=1&fac=${encodeURIComponent(facility.facility_id)}&anchor=${encodeURIComponent(a.short_code)}&ver=${encodeURIComponent(versionId)}`,
+      qr_payload: {
+        ...a.qr_payload,
+        fac: facility.facility_id,
+        ver: versionId,
+        qra: a.id,
+      },
+    })),
   };
   const searchIndex: SearchIndex = {
     schema_version: "1.0.0",
@@ -282,7 +298,7 @@ export async function publishProjectSnapshot(
     nav_graph: navGraph,
     qr_anchors: qrAnchors,
     search_index: searchIndex,
-    share_url: `${window.location.origin}/?view=${facility.facility_id}&ver=${versionId}`,
+    share_url: `${origin}/?visit=1&fac=${encodeURIComponent(facility.facility_id)}&ver=${encodeURIComponent(versionId)}`,
   };
 }
 

@@ -372,16 +372,22 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
   } else {
     nextAnchors = nextAnchors.map((a) => {
       const node = nodeById.get(a.nav_node_id);
-      if (!node) return a;
-      if (
-        Math.abs(a.position.x - node.x) > 1e-3 ||
-        Math.abs(a.position.y - node.y) > 1e-3 ||
-        Math.abs(a.position.z_m - node.z_m) > 1e-3
-      ) {
-        changed = true;
-        return { ...a, position: { x: node.x, y: node.y, z_m: node.z_m } };
-      }
-      return a;
+      const targetFac = project.draft.facility_id;
+      const targetVer = project.draft.version_id;
+      const needsPayloadSync =
+        a.qr_payload?.fac !== targetFac || a.qr_payload?.ver !== targetVer;
+      const needsPos =
+        node &&
+        (Math.abs(a.position.x - node.x) > 1e-3 ||
+          Math.abs(a.position.y - node.y) > 1e-3 ||
+          Math.abs(a.position.z_m - node.z_m) > 1e-3);
+      if (!needsPos && !needsPayloadSync) return a;
+      changed = true;
+      return {
+        ...a,
+        position: needsPos && node ? { x: node.x, y: node.y, z_m: node.z_m } : a.position,
+        qr_payload: { ...a.qr_payload, fac: targetFac, ver: targetVer, qra: a.id },
+      };
     });
   }
 

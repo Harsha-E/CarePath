@@ -561,6 +561,40 @@ export function App() {
     });
   };
 
+  const handleVerifyAllQrAnchors = () => {
+    if (!activeProject || !user) return;
+    const now = new Date().toISOString();
+    updateActiveProject((p) => ({
+      ...p,
+      updated_at: now,
+      qr_anchors_draft: {
+        ...p.qr_anchors_draft,
+        facility_id: p.draft.facility_id,
+        version_id: p.draft.version_id,
+        anchors: p.qr_anchors_draft.anchors.map((a) => ({
+          ...a,
+          verified: true,
+          last_verified_at: now,
+          qr_payload: {
+            ...a.qr_payload,
+            fac: p.draft.facility_id,
+            ver: p.draft.version_id,
+            qra: a.id,
+          },
+        })),
+      },
+      history: [
+        {
+          id: `h_${Date.now()}`,
+          timestamp: now,
+          actor: user.name,
+          summary: `Verified all ${p.qr_anchors_draft.anchors.length} QR anchors.`,
+        },
+        ...p.history,
+      ],
+    }));
+  };
+
   const handleToggleQrVerified = (anchorId: string) => {
     if (!activeProject || !user) return;
     const now = new Date().toISOString();
@@ -1189,7 +1223,9 @@ export function App() {
             navGraph={latestSnap ? latestSnap.nav_graph : matched.nav_graph_draft}
             qrAnchors={latestSnap ? latestSnap.qr_anchors : matched.qr_anchors_draft}
             initialAnchorCode={visitorTarget.anchorCode}
-            isStudioPreview={usingDraftPreview}
+            isStudioPreview={
+              usingDraftPreview || Boolean(user && matched && user.tenant_id === matched.tenant_id)
+            }
             onExit={user ? exitVisitor : undefined}
           />
         </ErrorBoundary>
@@ -2496,11 +2532,18 @@ export function App() {
               </div>
 
               <div className="card">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
                   <h3 style={{ margin: 0 }}>Project QR Anchors</h3>
-                  <button type="button" className="btn btn-sm" onClick={handleRegenerateQrAnchors}>
-                    <RefreshCw size={13} /> Regenerate for {activeProject.name}
-                  </button>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {activeProject.qr_anchors_draft.anchors.some((a) => !a.verified) && (
+                      <button type="button" className="btn btn-primary btn-sm" onClick={handleVerifyAllQrAnchors}>
+                        <CheckCircle2 size={13} /> Verify All QR
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-sm" onClick={handleRegenerateQrAnchors}>
+                      <RefreshCw size={13} /> Regenerate
+                    </button>
+                  </div>
                 </div>
                 {activeProject.qr_anchors_draft.anchors.length === 0 ? (
                   <div style={{ fontSize: 13, color: "var(--text-subtle)" }}>
@@ -2522,17 +2565,32 @@ export function App() {
                           >
                             <CheckCircle2 size={13} /> {a.verified ? "Verified (Undo)" : "Mark Scanned & Verified"}
                           </button>
-                          <button
-                            className="btn btn-sm"
-                            onClick={() =>
-                              setVisitorTarget({
-                                facilityId: activeProject.id,
-                                anchorCode: a.short_code,
-                              })
-                            }
-                          >
-                            Open Visitor View →
-                          </button>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(liveVisitorUrl).catch(() => {});
+                                setPublishMessage(`Copied QR link for ${a.short_code}.`);
+                              }}
+                            >
+                              Copy Link
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() =>
+                                setVisitorTarget({
+                                  facilityId: activeProject.id,
+                                  anchorCode: a.short_code,
+                                })
+                              }
+                            >
+                              Open →
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
