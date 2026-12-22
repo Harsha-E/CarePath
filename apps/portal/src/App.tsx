@@ -1179,7 +1179,7 @@ export function App() {
       if (
         requestedFac === "fac_bsr_block" ||
         requestedFac === "proj_bsr_block" ||
-        (!requestedFac && (anchorUpper.startsWith("GVP-") || !anchorUpper))
+        (!requestedFac && (anchorUpper.startsWith("GVP-") || anchorUpper.startsWith("BSR-") || !anchorUpper))
       ) {
         matched = upgradeLegacyGvpProject(
           createCollegeBuildingProject("public_visitor", "Visitor")
@@ -1220,7 +1220,25 @@ export function App() {
       );
     }
 
-    const usingDraftPreview = !latestSnap && canPreviewDraft;
+    const isStudioOwner = Boolean(user && matched && user.tenant_id === matched.tenant_id);
+    const anchorNeedle = visitorTarget.anchorCode?.trim().toLowerCase() ?? "";
+    const inPublished =
+      !anchorNeedle ||
+      Boolean(
+        latestSnap?.qr_anchors.anchors.some(
+          (a) => a.short_code.toLowerCase() === anchorNeedle || a.id.toLowerCase() === anchorNeedle
+        )
+      );
+    const inDraft =
+      Boolean(anchorNeedle) &&
+      Boolean(
+        matched?.qr_anchors_draft.anchors.some(
+          (a) => a.short_code.toLowerCase() === anchorNeedle || a.id.toLowerCase() === anchorNeedle
+        )
+      );
+    const usingDraftForOwnerAnchor = Boolean(isStudioOwner && latestSnap && !inPublished && inDraft);
+    const activeSnap = usingDraftForOwnerAnchor ? null : latestSnap;
+    const usingDraftPreview = !activeSnap && canPreviewDraft;
     return (
       <>
         {usingDraftPreview && (
@@ -1235,20 +1253,20 @@ export function App() {
               letterSpacing: "0.02em",
             }}
           >
-            {isPublicCampusBundle
-              ? "CAMPUS DIGITAL TWIN PREVIEW — Physical Door & Scale Sign-Off Pending"
-              : "INTERNAL DRAFT — NOT PUBLISHED (Authenticated Studio Preview Only)"}
+            {usingDraftForOwnerAnchor
+              ? "DRAFT QR PREVIEW — Publish a new version to activate these regenerated QR codes for public visitors"
+              : isPublicCampusBundle
+                ? "CAMPUS DIGITAL TWIN PREVIEW — Physical Door & Scale Sign-Off Pending"
+                : "INTERNAL DRAFT — NOT PUBLISHED (Authenticated Studio Preview Only)"}
           </div>
         )}
         <ErrorBoundary fallbackTitle="Visitor Map Unavailable" fallbackMessage="The 2.5D visitor map failed to render on this device.">
           <VisitorTrackingView
-            facility={latestSnap ? latestSnap.facility : matched.draft}
-            navGraph={latestSnap ? latestSnap.nav_graph : matched.nav_graph_draft}
-            qrAnchors={latestSnap ? latestSnap.qr_anchors : matched.qr_anchors_draft}
+            facility={activeSnap ? activeSnap.facility : matched.draft}
+            navGraph={activeSnap ? activeSnap.nav_graph : matched.nav_graph_draft}
+            qrAnchors={activeSnap ? activeSnap.qr_anchors : matched.qr_anchors_draft}
             initialAnchorCode={visitorTarget.anchorCode}
-            isStudioPreview={
-              usingDraftPreview || Boolean(user && matched && user.tenant_id === matched.tenant_id)
-            }
+            isStudioPreview={usingDraftPreview || isStudioOwner}
             onExit={user ? exitVisitor : undefined}
           />
         </ErrorBoundary>
@@ -2583,6 +2601,31 @@ export function App() {
                     </button>
                   </div>
                 </div>
+                {(() => {
+                  const latestPub = activeProject.published[activeProject.published.length - 1];
+                  if (!latestPub) return null;
+                  const pubCodes = new Set(latestPub.qr_anchors.anchors.map((a) => a.short_code));
+                  const draftCodes = activeProject.qr_anchors_draft.anchors.map((a) => a.short_code);
+                  const hasNewDraftQr = draftCodes.some((c) => !pubCodes.has(c));
+                  if (!hasNewDraftQr) return null;
+                  return (
+                    <div
+                      style={{
+                        marginBottom: 12,
+                        padding: "8px 12px",
+                        borderRadius: 10,
+                        background: "rgba(245, 158, 11, 0.12)",
+                        border: "1px solid rgba(245, 158, 11, 0.35)",
+                        fontSize: 12.5,
+                        color: "#92400e",
+                      }}
+                    >
+                      Draft QR codes were regenerated and differ from published version{" "}
+                      <strong>{latestPub.version_id}</strong>. Click <strong>Publish New Version</strong>{" "}
+                      above so visitors scanning these stickers are recognized.
+                    </div>
+                  );
+                })()}
                 {activeProject.qr_anchors_draft.anchors.length === 0 ? (
                   <div style={{ fontSize: 13, color: "var(--text-subtle)" }}>
                     No QR anchors registered yet. Click <strong>Regenerate</strong> above to link QR codes to this project&apos;s floors.
