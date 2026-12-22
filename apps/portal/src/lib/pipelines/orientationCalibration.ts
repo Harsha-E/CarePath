@@ -52,8 +52,8 @@ export const GVP_SCALE_CALIBRATION = {
  * Engineering & Technology Campus, Rushikonda, Visakhapatnam – 530045 (Plus Code Q9GG+X38).
  */
 export const GVP_GEO_REFERENCE = {
-  origin_lat: 17.777413,
-  origin_lng: 83.375203,
+  origin_lat: 17.7777128,
+  origin_lng: 83.3750427,
   magnetic_declination_deg: -0.8,
 } as const;
 
@@ -318,8 +318,8 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
   const needsNorth = bld.true_north_offset_deg === 0 || !bld.north_offset_verified;
   const needsGeo =
     bld.geo_reference == null ||
-    Math.abs(bld.geo_reference.origin_lat - GVP_GEO_REFERENCE.origin_lat) > 1e-4 ||
-    Math.abs(bld.geo_reference.origin_lng - GVP_GEO_REFERENCE.origin_lng) > 1e-4;
+    Math.abs(bld.geo_reference.origin_lat - GVP_GEO_REFERENCE.origin_lat) > 1e-6 ||
+    Math.abs(bld.geo_reference.origin_lng - GVP_GEO_REFERENCE.origin_lng) > 1e-6;
   const hasStaleScaleOrNorthIssues = project.draft.verification_issues.some(
     (i) => i.code === "UNCALIBRATED_SCALE" || i.code === "MISSING_NORTH_OFFSET"
   );

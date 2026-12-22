@@ -13,7 +13,9 @@
  *   (South Hall, North Hall, Mid Hall, West Hall, Central Breezeway, East Hall, NW Annex Passage)
  *   so adjacent rooms (e.g. 601 Auditorium -> 602 CE-HOD) route directly along the real
  *   hallway (~13 m) instead of detouring 47.7 m through a single star-hub across courtyards.
- * - Paired with GVP Rushikonda WGS-84 coordinates (17.777413° N, 83.375203° E, Plus Code Q9GG+X38).
+ * - Paired with GVP Rushikonda on-site GPS & altitude calibration:
+ *   - Center of Main Entrance (local 28.0, 3.0): 17.777650° N, 83.375300° E
+ *   - Floor G bottom: 34.0 m ASL | Floor 1 bottom: 38.0 m ASL | Floor 2 bottom: 42.0 m ASL (4.0 m/floor)
  * - Preserves honest draft verification flags until physically verified on site.
  */
 
@@ -36,12 +38,16 @@ import {
  * Leave `null` until physically measured so CarePath never fabricates an altitude reading.
  */
 export const GVP_CALIBRATION = {
-  originLat: 17.777413,
-  originLng: 83.375203,
+  originLat: 17.7777128,
+  originLng: 83.3750427,
+  entranceLat: 17.77765,
+  entranceLng: 83.3753,
   magneticDeclinationDeg: -0.8,
   trueNorthOffsetDeg: 20.5,
-  groundAltitudeM: null as number | null,
-  referenceLabel: "Main Entrance (Floor G)",
+  groundAltitudeM: 34.0,
+  secondFloorAltitudeM: 42.0,
+  floorHeightM: 4.0,
+  referenceLabel: "Center of Main Entrance (Floor G)",
 };
 
 export function matchFloorByAltitude<T extends { floor_label: string; elevation_m: number }>(
@@ -797,7 +803,7 @@ export function createCollegeBuildingProject(
     floorId: "flr_bsr_07",
     floorIndex: 1,
     floorLabel: "1",
-    elevationM: 3.6,
+    elevationM: 4.0,
     sourceFile: "floor-1-700-series-with-north.jpg",
     corridorId: "sp_7_corr",
     corridorRect: [2, 6, 51, 26],
@@ -834,7 +840,7 @@ export function createCollegeBuildingProject(
     floorId: "flr_bsr_08",
     floorIndex: 2,
     floorLabel: "2",
-    elevationM: 7.2,
+    elevationM: 8.0,
     sourceFile: "media_1797951285436_12dcbd14.jpg",
     corridorId: "sp_8_corr",
     corridorRect: [12.5, 6, 49.5, 25],
@@ -956,9 +962,9 @@ export function createCollegeBuildingProject(
           true_north_offset_deg: 20.5,
           north_offset_verified: true,
           geo_reference: {
-            origin_lat: 17.777413,
-            origin_lng: 83.375203,
-            magnetic_declination_deg: -0.8,
+            origin_lat: GVP_CALIBRATION.originLat,
+            origin_lng: GVP_CALIBRATION.originLng,
+            magnetic_declination_deg: GVP_CALIBRATION.magneticDeclinationDeg,
           },
           floors: [f6.floor, f7.floor, f8.floor],
         },
@@ -1048,7 +1054,7 @@ export function createCollegeBuildingProject(
           building_id: buildingId,
           floor_id: "flr_bsr_07",
           nav_node_id: "nd_st_w_f7",
-          position: { x: 17, y: 8.5, z_m: 3.6 },
+          position: { x: 17, y: 8.5, z_m: 4.0 },
           mount_height_m: 1.4,
           facing_heading_deg: 0,
           qr_url: `https://care-path.pages.dev/?visit=1&fac=${facilityId}&anchor=GVP-1-STW`,
@@ -1062,7 +1068,7 @@ export function createCollegeBuildingProject(
           building_id: buildingId,
           floor_id: "flr_bsr_08",
           nav_node_id: "nd_st_e_f8",
-          position: { x: 40, y: 8.5, z_m: 7.2 },
+          position: { x: 40, y: 8.5, z_m: 8.0 },
           mount_height_m: 1.4,
           facing_heading_deg: 0,
           qr_url: `https://care-path.pages.dev/?visit=1&fac=${facilityId}&anchor=GVP-2-STE`,

@@ -211,12 +211,18 @@ test("Firestore codec eliminates nested arrays and round-trips HospitalProject c
   assert.equal(tooBig.ok, false);
 });
 
-test("GVP campus carries WGS-84 GPS geo_reference and round-trips local meters <-> GPS accurately", () => {
+test("GVP campus carries on-site calibrated GPS & altitude (34m G / 42m F2) and round-trips entrance exactly", () => {
   const gvp = createCollegeBuildingProject("tnt_gvp", "Test");
   const bld = gvp.draft.buildings[0];
   assert.ok(bld.geo_reference, "GVP building must carry Rushikonda geo_reference");
-  assert.ok(Math.abs(bld.geo_reference.origin_lat - 17.777413) < 1e-4);
-  assert.ok(Math.abs(bld.geo_reference.origin_lng - 83.375203) < 1e-4);
+  // Center of Main Entrance (28.0, 3.0) must match on-site measurement 17.777650, 83.375300
+  const entGps = facilityMetersToGps(28.0, 3.0, bld.geo_reference, bld.true_north_offset_deg);
+  assert.ok(Math.abs(entGps.lat - 17.77765) < 1e-5, `Expected entrance lat ~17.77765, got ${entGps.lat}`);
+  assert.ok(Math.abs(entGps.lng - 83.3753) < 1e-5, `Expected entrance lng ~83.37530, got ${entGps.lng}`);
+  // Floor elevations match 34m G / 38m F1 / 42m F2 (4.0m floor-to-floor rise)
+  assert.equal(bld.floors[0].elevation_m, 0);
+  assert.equal(bld.floors[1].elevation_m, 4.0);
+  assert.equal(bld.floors[2].elevation_m, 8.0);
 
   const gps = facilityMetersToGps(30.75, 12.5, bld.geo_reference, bld.true_north_offset_deg);
   const back = gpsToFacilityMeters(gps.lat, gps.lng, bld.geo_reference, bld.true_north_offset_deg);
