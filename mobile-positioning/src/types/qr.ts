@@ -30,7 +30,10 @@ export interface CameraSnapshot {
 
 export type QrScannerEngine = "barcode_detector" | "jsqr" | "unavailable";
 
-export type QrScanOrigin = "physical_camera" | "mock_fixture";
+export type QrScanOrigin =
+  | "physical_camera"
+  | "mock_fixture"
+  | "host_notification";
 
 export type ParsedQrPayload =
   | {
