@@ -21,7 +21,7 @@ export function createDemoHospitalProject(tenantId: string, actorName: string): 
   facility.tenant_id = tenantId;
   facility.status = "draft";
   facility.version_id = "ver_0001_draft";
-  facility.name = "City General Hospital";
+  facility.name = "King George Hospital, Vizag";
   facility.updated_at = now;
 
   navGraph.version_id = facility.version_id;
@@ -97,7 +97,7 @@ export function createDemoHospitalProject(tenantId: string, actorName: string): 
         id: `hist_${Date.now()}`,
         timestamp: now,
         actor: actorName,
-        summary: "Seeded City General Hospital 2-floor canonical fixture (draft).",
+        summary: "Seeded King George Hospital, Vizag 2-floor canonical fixture (draft).",
       },
     ],
   };

@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Building2, ShieldCheck } from "lucide-react";
 import { registerWithFirebase, signInWithFirebase } from "../lib/firebase.ts";
 import type { AuthUser } from "../lib/types.ts";
 
@@ -9,12 +8,23 @@ interface Props {
 
 export function AuthScreen({ onAuthenticate }: Props) {
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [name, setName] = useState("Dr. Harsha Rao");
-  const [hospital, setHospital] = useState("City General Hospital");
-  const [email, setEmail] = useState("admin@citygeneral.org");
+  const [accountType, setAccountType] = useState<"admin" | "hospital_registry">("admin");
+  const [name, setName] = useState("Dr. Lakshmi Prasad");
+  const [hospital, setHospital] = useState("King George Hospital, Vizag");
+  const [email, setEmail] = useState("admin@carepath.ap.gov.in");
   const [password, setPassword] = useState("demo-password");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const isAdmin = accountType === "admin";
+
+  const switchRole = (next: "admin" | "hospital_registry") => {
+    setAccountType(next);
+    setError(null);
+    if (mode === "login") {
+      setEmail(next === "admin" ? "admin@carepath.ap.gov.in" : "lakshmi@kghvizag.ap.gov.in");
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,32 +38,34 @@ export function AuthScreen({ onAuthenticate }: Props) {
     }
     setError(null);
     setSubmitting(true);
-    const slug = hospital.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20) || "demo";
+    const slug = hospital.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20) || "kgh_vizag";
+    const resolvedRole: AuthUser["role"] = isAdmin ? "admin" : "editor";
+    const defaultName = isAdmin ? "CarePath Admin" : name.trim() || "Hospital Registry";
+
     try {
       const cred =
         mode === "register"
-          ? await registerWithFirebase(email.trim(), password, name.trim())
+          ? await registerWithFirebase(email.trim(), password, defaultName)
           : await signInWithFirebase(email.trim(), password);
       onAuthenticate({
         id: cred.user.uid,
         tenant_id: `tnt_${slug}`,
-        hospital_name: hospital.trim() || "City General Hospital",
-        name: cred.user.displayName || (mode === "register" ? name.trim() : "Hospital Admin"),
+        hospital_name: hospital.trim() || "King George Hospital, Vizag",
+        name: cred.user.displayName || defaultName,
         email: cred.user.email || email.trim(),
-        role: "admin",
+        role: resolvedRole,
         onboarded: mode === "login",
       });
     } catch (err) {
       const code = (err as { code?: string })?.code ?? "";
       if (code === "auth/operation-not-allowed" || code === "auth/configuration-not-found") {
-        // Fallback when Email/Password provider isn't enabled yet in Firebase Console.
         onAuthenticate({
           id: `usr_${Date.now().toString(36)}`,
           tenant_id: `tnt_${slug}`,
-          hospital_name: hospital.trim() || "City General Hospital",
-          name: mode === "register" ? name.trim() || "Hospital Admin" : "Hospital Admin",
+          hospital_name: hospital.trim() || "King George Hospital, Vizag",
+          name: defaultName,
           email: email.trim(),
-          role: "admin",
+          role: resolvedRole,
           onboarded: mode === "login",
         });
       } else {
@@ -66,84 +78,152 @@ export function AuthScreen({ onAuthenticate }: Props) {
 
   return (
     <div className="auth-page">
-      <div className="auth-hero">
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div className="brand-mark" style={{ background: "#14b8a6", color: "#0f172a" }}>C</div>
-            <span style={{ fontWeight: 700, fontSize: 18 }}>CarePath Portal</span>
-          </div>
-          <h1>Turn architectural floor plans into accessible 2.5D navigation.</h1>
-          <p>
-            Upload DXF, SVG, PDF, or raster floor plans. Validate geometry, review flagged
-            accessibility issues, generate deterministic 2.5D environments, and publish immutable
-            navigation bundles compatible with mobile QR + PDR positioning.
-          </p>
-          <div className="auth-steps">
-            <div className="auth-step"><strong>01 · Upload</strong>SHA-256 verified CAD/SVG/PDF ingestion</div>
-            <div className="auth-step"><strong>02 · Process</strong>Formal state machine &amp; parser routing</div>
-            <div className="auth-step"><strong>03 · Verify</strong>2D authoritative editor &amp; QA gate</div>
-            <div className="auth-step"><strong>04 · Publish</strong>Three.js 2.5D + step-free A* routing</div>
-          </div>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, opacity: 0.78 }}>
-          <ShieldCheck size={16} />
-          Tenant-isolated workspace · Firebase project: carepath-67e3a
-        </div>
+      <div className="auth-ambient" aria-hidden="true">
+        <div className="auth-orb orb-mint" />
+        <div className="auth-orb orb-peach" />
+        <div className="auth-torus" />
       </div>
+
+      <section className="auth-hero">
+        <div className="auth-brand">
+          <div className="brand-mark">CP</div>
+          <div>
+            <div className="brand-title">CarePath Studio</div>
+            <div className="brand-sub">Hospital Floor-Plan Portal</div>
+          </div>
+        </div>
+
+        <h1>Hospital floor plans, ready to navigate.</h1>
+
+        <div className="iso-stage" aria-hidden="true">
+          <div className="iso-stack">
+            <div className="iso-plate iso-plate-1">
+              <div className="iso-bar" style={{ top: 22, left: 22, width: 54, height: 12 }} />
+              <div className="iso-bar" style={{ bottom: 22, right: 22, width: 72, height: 12 }} />
+            </div>
+            <div className="iso-plate iso-plate-2">
+              <div className="iso-bar" style={{ top: 24, left: 24, width: 82, height: 14, background: "rgba(40,181,168,0.22)" }} />
+              <div className="iso-bar" style={{ bottom: 24, left: 24, width: 46, height: 14, background: "rgba(243,152,26,0.25)" }} />
+            </div>
+            <div className="iso-plate iso-plate-3">
+              <div className="iso-bar" style={{ top: 22, left: 22, width: 68, height: 12 }} />
+              <div className="iso-bar" style={{ bottom: 22, right: 22, width: 48, height: 12 }} />
+            </div>
+            <div className="iso-pin" />
+          </div>
+        </div>
+      </section>
 
       <div className="auth-card-wrap">
         <div className="auth-card">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-            <Building2 size={20} color="#0f766e" />
-            <h2 style={{ margin: 0, fontSize: 20 }}>
-              {mode === "login" ? "Sign in to CarePath" : "Create hospital workspace"}
-            </h2>
+          <div className="auth-seg" role="tablist" aria-label="Authentication mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "login"}
+              className={`auth-seg-btn ${mode === "login" ? "active" : ""}`}
+              onClick={() => {
+                setError(null);
+                setMode("login");
+              }}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "register"}
+              className={`auth-seg-btn ${mode === "register" ? "active" : ""}`}
+              onClick={() => {
+                setError(null);
+                setMode("register");
+              }}
+            >
+              Register
+            </button>
           </div>
-          <p style={{ margin: "0 0 20px", fontSize: 13, color: "var(--text-subtle)" }}>
-            {mode === "login"
-              ? "Access your hospital digitization projects and published maps."
-              : "Set up an isolated tenant for your hospital campus."}
-          </p>
 
-          {error && <div className="notice notice-danger" style={{ marginBottom: 14 }}>{error}</div>}
+          <div className="role-switch" role="group" aria-label="Account type">
+            <button
+              type="button"
+              className={`role-pill ${isAdmin ? "active-admin" : ""}`}
+              onClick={() => switchRole("admin")}
+            >
+              1. Admin
+            </button>
+            <button
+              type="button"
+              className={`role-pill ${!isAdmin ? "active-registry" : ""}`}
+              onClick={() => switchRole("hospital_registry")}
+            >
+              2. Hospital Registry &amp; Management
+            </button>
+          </div>
 
-          <form onSubmit={handleSubmit}>
+          {error && <div className="notice notice-danger">{error}</div>}
+
+          <form onSubmit={handleSubmit} className="auth-form">
             {mode === "register" && (
-              <div className="field">
-                <label>Full Name</label>
-                <input className="input" value={name} onChange={(e) => setName(e.target.value)} required />
-              </div>
+              <>
+                <div className="field">
+                  <label>Full Name</label>
+                  <input
+                    className="input"
+                    value={name}
+                    placeholder={isAdmin ? "Suresh Kumar" : "Dr. Lakshmi Prasad"}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label>{isAdmin ? "Department" : "Hospital / Organization"}</label>
+                  <input
+                    className="input"
+                    value={hospital}
+                    placeholder={isAdmin ? "AP Health Grid" : "King George Hospital, Vizag"}
+                    onChange={(e) => setHospital(e.target.value)}
+                    required
+                  />
+                </div>
+              </>
             )}
             <div className="field">
-              <label>Hospital / Organization</label>
-              <input className="input" value={hospital} onChange={(e) => setHospital(e.target.value)} required />
-            </div>
-            <div className="field">
               <label>Work Email</label>
-              <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              <input
+                className="input"
+                type="email"
+                value={email}
+                placeholder="facilities@kghvizag.ap.gov.in"
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
             </div>
             <div className="field">
               <label>Password</label>
-              <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+              <input
+                className="input"
+                type="password"
+                value={password}
+                placeholder="Enter password"
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
             </div>
-            <button type="submit" disabled={submitting} className="btn btn-primary" style={{ width: "100%", marginTop: 6 }}>
-              {submitting ? "Please wait..." : mode === "login" ? "Sign in" : "Create workspace"}
+            <button
+              type="submit"
+              disabled={submitting}
+              className={`btn ${isAdmin ? "btn-primary" : "btn-amber"}`}
+              style={{ width: "100%", marginTop: 6 }}
+            >
+              {submitting
+                ? "Please wait..."
+                : mode === "login"
+                  ? `Sign in as ${isAdmin ? "Admin" : "Hospital Registry"}`
+                  : "Register & continue"}
             </button>
           </form>
 
-          <div style={{ marginTop: 18, textAlign: "center", fontSize: 12.5, color: "var(--text-subtle)" }}>
-            {mode === "login" ? "New hospital? " : "Already have an account? "}
-            <button
-              type="button"
-              onClick={() => { setError(null); setMode(mode === "login" ? "register" : "login"); }}
-              style={{ background: "none", border: "none", color: "var(--primary)", fontWeight: 600, cursor: "pointer" }}
-            >
-              {mode === "login" ? "Register workspace" : "Sign in"}
-            </button>
-          </div>
-          <div className="notice notice-info" style={{ marginTop: 16 }}>
-            <strong>Firebase Connected:</strong> Uses Firebase Auth (<span className="mono">carepath-67e3a</span>). Enable Email/Password sign-in in Firebase Console for cloud accounts; falls back to local session if disabled.
-          </div>
+          <p className="auth-footnote">Firebase Auth · carepath-67e3a</p>
         </div>
       </div>
     </div>
