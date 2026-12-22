@@ -587,6 +587,9 @@ export function VisitorTrackingView({
           route={route}
           destinationLabel={goalNode?.label ?? "Destination"}
           destinationFloorLabel={goalFloorLabel}
+          buildingName={primaryBuilding?.name}
+          geoRef={geoRef}
+          floors={allFloors}
           trueNorthOffsetDeg={buildingNorth}
           northOffsetVerified={northVerified}
           onClose={() => setCameraOpen(false)}

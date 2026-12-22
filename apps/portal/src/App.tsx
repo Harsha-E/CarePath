@@ -2688,6 +2688,9 @@ export function App() {
         <CameraNavOverlay
           route={computedRoute}
           destinationLabel={computedRoute.nodes[computedRoute.nodes.length - 1]?.label ?? "Destination"}
+          buildingName={activeProject.draft.buildings[0]?.name}
+          geoRef={activeProject.draft.buildings[0]?.geo_reference ?? null}
+          floors={allFloors}
           trueNorthOffsetDeg={activeProject.draft.buildings[0]?.true_north_offset_deg ?? 0}
           northOffsetVerified={activeProject.draft.buildings[0]?.north_offset_verified ?? false}
           onClose={() => setCameraNavOpen(false)}

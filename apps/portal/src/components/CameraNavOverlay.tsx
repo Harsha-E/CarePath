@@ -1,27 +1,33 @@
 /**
- * Accessible Visual Wayfinding Overlay (Camera + Auto Compass + Auto PDR)
+ * Real-Time Glossy Claymorphic Wayfinding Overlay
+ * (Rear Camera + Live GPS/Altitude + Compass + PDR + Obstacle Caution)
  *
- * Designed for zero cognitive load and language-barrier-free navigation:
- * - Automatically starts rear camera, heading sensor, step tracking, and
- *   haptic turn alerts (zero technical toggles or sliders for visitors).
- * - High-contrast directional signage (Swiss/transit clarity, no neon glows).
- * - Built-in "Show to Staff" full-screen visual card for deaf / non-verbal
- *   visitors or anyone crossing a language barrier.
+ * - Matches CarePath's signature Soft 3D Clay & Frosted Glass UI.
+ * - Tracks live WGS-84 GPS coordinates, GPS altitude (when reported by device),
+ *   building origin coordinates, relative floor height (+m above ground), and
+ *   continuous segment progress via accelerometer PDR.
+ * - Never fabricates missing altitude or GPS values — clearly labels unavailable
+ *   hardware sensors.
+ * - Built-in "Show Destination to Staff" full-screen card for deaf / non-verbal
+ *   visitors or language barriers.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Hand,
+  LocateFixed,
   MapPin,
+  Mountain,
   TrendingDown,
   TrendingUp,
   X,
 } from "lucide-react";
-import { trueHeadingToFacility } from "../../../../contracts/ts/index.ts";
+import { trueHeadingToFacility, type GeoReference } from "../../../../contracts/ts/index.ts";
 import type { ComputedRoute } from "../lib/router.ts";
 import { buildCameraGuidanceStep } from "../lib/pipelines/cameraGuidance.ts";
 import { PdrStepDetector } from "../lib/pipelines/pdrTracker.ts";
@@ -30,14 +36,38 @@ import {
   type SceneAnalysisResult,
 } from "../lib/pipelines/cameraSceneAnalyzer.ts";
 import { fuseNavigationDistance } from "../lib/pipelines/depthEstimator.ts";
+import { gpsToFacilityMeters } from "../lib/pipelines/coordinateTransform.ts";
+
+export interface NavFloorMeta {
+  id: string;
+  floor_label: string;
+  elevation_m: number;
+}
 
 interface Props {
   route: ComputedRoute;
   destinationLabel?: string;
   destinationFloorLabel?: string;
+  buildingName?: string;
+  geoRef?: GeoReference | null;
+  floors?: NavFloorMeta[];
   trueNorthOffsetDeg: number;
   northOffsetVerified: boolean;
   onClose: () => void;
+}
+
+interface LiveGpsState {
+  lat: number;
+  lng: number;
+  accuracyM: number;
+  altitudeM: number | null;
+  altitudeAccuracyM: number | null;
+  headingDeg: number | null;
+  localX: number | null;
+  localY: number | null;
+  distanceFromOriginM: number | null;
+  source: "gps";
+  timestampMs: number;
 }
 
 function vibrate(pattern: number | number[]) {
@@ -54,7 +84,11 @@ export function CameraNavOverlay({
   route,
   destinationLabel = route.nodes[route.nodes.length - 1]?.label ?? "Destination",
   destinationFloorLabel,
+  buildingName,
+  geoRef = null,
+  floors = [],
   trueNorthOffsetDeg,
+  northOffsetVerified,
   onClose,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -64,13 +98,30 @@ export function CameraNavOverlay({
   const [cameraActive, setCameraActive] = useState(false);
   const [sensorLive, setSensorLive] = useState(false);
   const [pdrDistM, setPdrDistM] = useState(0);
+  const [pdrSteps, setPdrSteps] = useState(0);
   const [sceneAnalysis, setSceneAnalysis] = useState<SceneAnalysisResult | null>(null);
   const [deviceHeadingDeg, setDeviceHeadingDeg] = useState(0);
   const [stepIndex, setStepIndex] = useState(0);
   const [showStaffCard, setShowStaffCard] = useState(false);
+  const [liveGps, setLiveGps] = useState<LiveGpsState | null>(null);
+  const [gpsStatus, setGpsStatus] = useState<"locating" | "locked" | "unavailable">("locating");
+  const [showTelemetry, setShowTelemetry] = useState(true);
 
+  const floorMap = useMemo(() => new Map(floors.map((f) => [f.id, f])), [floors]);
   const guidance = buildCameraGuidanceStep(route, stepIndex, deviceHeadingDeg);
-  const isArrived = stepIndex >= route.steps.length - 1 && Boolean(guidance && (guidance.distanceM - pdrDistM) <= 1.2);
+  const currentStep = route.steps[stepIndex] ?? null;
+  const fromNode = currentStep?.fromNode ?? route.nodes[stepIndex] ?? route.nodes[0];
+  const toNode = currentStep?.toNode ?? route.nodes[stepIndex + 1];
+
+  const activeFloorMeta =
+    (fromNode?.floor_id ? floorMap.get(fromNode.floor_id) : undefined) ??
+    (currentStep?.floorId ? floorMap.get(currentStep.floorId) : undefined) ??
+    null;
+
+  const isArrived =
+    stepIndex >= route.steps.length - 1 &&
+    Boolean(guidance && guidance.distanceM - pdrDistM <= 1.2);
+
   const fusedDist = guidance
     ? fuseNavigationDistance({
         blueprintRemainingM: guidance.distanceM,
@@ -79,7 +130,37 @@ export function CameraNavOverlay({
       })
     : null;
 
-  // Haptic alert on every turn / floor change / arrival for deaf & low-vision visitors.
+  const remainingM = Math.max(0, fusedDist?.remainingM ?? guidance?.distanceM ?? 0);
+  const segLenM = Math.max(0.1, guidance?.distanceM ?? 1);
+  const segmentPct = Math.min(100, Math.round((Math.min(segLenM, pdrDistM) / segLenM) * 100));
+
+  // Smooth interpolated local coordinates along the active segment (x, y, z)
+  const interpolatedPos = useMemo(() => {
+    const t = Math.max(0, Math.min(1, pdrDistM / segLenM));
+    const ax = fromNode?.x ?? 0;
+    const ay = fromNode?.y ?? 0;
+    const bx = toNode?.x ?? ax;
+    const by = toNode?.y ?? ay;
+    const x = ax + (bx - ax) * t;
+    const y = ay + (by - ay) * t;
+    const zM = activeFloorMeta?.elevation_m ?? 0;
+    return { x, y, zM };
+  }, [fromNode, toNode, pdrDistM, segLenM, activeFloorMeta]);
+
+  const useGpsLocal =
+    liveGps !== null &&
+    liveGps.localX !== null &&
+    liveGps.localY !== null &&
+    liveGps.distanceFromOriginM !== null &&
+    liveGps.distanceFromOriginM <= 250 &&
+    liveGps.accuracyM <= 18;
+
+  const displayLocalX = useGpsLocal && liveGps?.localX !== null ? liveGps.localX : interpolatedPos.x;
+  const displayLocalY = useGpsLocal && liveGps?.localY !== null ? liveGps.localY : interpolatedPos.y;
+  const displayFloorLabel = activeFloorMeta?.floor_label ?? destinationFloorLabel ?? "G";
+  const displayFloorRelM = activeFloorMeta?.elevation_m ?? 0;
+
+  // Haptic alert on turn / floor change / arrival.
   useEffect(() => {
     if (!guidance) return;
     if (isArrived) {
@@ -91,7 +172,7 @@ export function CameraNavOverlay({
     }
   }, [stepIndex, guidance?.isFloorChange, isArrived]);
 
-  // Auto-start rear camera, heading sensor, and PDR accelerometer without nagging buttons.
+  // Auto-start rear camera, compass, PDR accelerometer, and high-accuracy GPS watch.
   useEffect(() => {
     let cancelled = false;
 
@@ -112,7 +193,7 @@ export function CameraNavOverlay({
         }
         setCameraActive(true);
       } catch {
-        // Silent graceful fallback to high-contrast solid signage view.
+        // Fallback to glossy soft-3D studio backdrop when camera unavailable.
       }
     };
 
@@ -140,9 +221,47 @@ export function CameraNavOverlay({
         ev.timeStamp || Date.now()
       );
       if (detected) {
-        setPdrDistM(pdrRef.current.getState(true).distanceM);
+        const st = pdrRef.current.getState(true);
+        setPdrDistM(st.distanceM);
+        setPdrSteps(st.steps);
       }
     };
+
+    let watchId: number | null = null;
+    if (typeof navigator !== "undefined" && navigator.geolocation) {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (cancelled) return;
+          const { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading } = pos.coords;
+          const local = geoRef
+            ? gpsToFacilityMeters(latitude, longitude, geoRef, trueNorthOffsetDeg)
+            : null;
+          setLiveGps({
+            lat: latitude,
+            lng: longitude,
+            accuracyM: accuracy,
+            altitudeM: typeof altitude === "number" && Number.isFinite(altitude) ? altitude : null,
+            altitudeAccuracyM:
+              typeof altitudeAccuracy === "number" && Number.isFinite(altitudeAccuracy)
+                ? altitudeAccuracy
+                : null,
+            headingDeg: typeof heading === "number" && Number.isFinite(heading) ? heading : null,
+            localX: local?.x ?? null,
+            localY: local?.y ?? null,
+            distanceFromOriginM: local?.distanceFromOriginM ?? null,
+            source: "gps",
+            timestampMs: pos.timestamp,
+          });
+          setGpsStatus("locked");
+        },
+        () => {
+          if (!cancelled) setGpsStatus("unavailable");
+        },
+        { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+      );
+    } else {
+      setGpsStatus("unavailable");
+    }
 
     void bootCamera();
     window.addEventListener("deviceorientation", onOrient);
@@ -152,23 +271,35 @@ export function CameraNavOverlay({
       cancelled = true;
       window.removeEventListener("deviceorientation", onOrient);
       window.removeEventListener("devicemotion", onMotion);
+      if (watchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchId);
+      }
       const stream = videoRef.current?.srcObject as MediaStream | null;
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [trueNorthOffsetDeg]);
+  }, [geoRef, trueNorthOffsetDeg]);
 
-  // Auto-advance only on flat same-floor segments; floor changes require visual confirmation.
+  // Real-time auto-advance: only advance flat same-floor segments when PDR distance
+  // reaches the end OR high-accuracy GPS confirms arrival within 3.5 m of the next node.
   useEffect(() => {
     if (!guidance || guidance.isFloorChange) return;
-    if (pdrDistM < Math.max(1.8, guidance.distanceM)) return;
-    if (stepIndex < guidance.totalSteps - 1) {
+    if (stepIndex >= guidance.totalSteps - 1) return;
+
+    const pdrArrived = pdrDistM >= Math.max(1.8, guidance.distanceM - 0.6);
+    let gpsArrived = false;
+    if (useGpsLocal && toNode && liveGps?.localX !== null && liveGps?.localY !== null) {
+      const distToNext = Math.hypot(liveGps.localX - toNode.x, liveGps.localY - toNode.y);
+      gpsArrived = distToNext <= Math.min(4.0, Math.max(2.2, liveGps.accuracyM * 0.4));
+    }
+
+    if (pdrArrived || gpsArrived) {
       pdrRef.current.reset();
       setPdrDistM(0);
       setStepIndex((i) => i + 1);
     }
-  }, [pdrDistM, guidance, stepIndex]);
+  }, [pdrDistM, useGpsLocal, liveGps, toNode, guidance, stepIndex]);
 
-  // Silent on-device obstacle caution scan while camera is active (~2.5 Hz).
+  // Silent on-device obstacle caution scan (~2.5 Hz).
   useEffect(() => {
     if (!cameraActive) return;
     if (!scratchCanvasRef.current) scratchCanvasRef.current = document.createElement("canvas");
@@ -183,7 +314,6 @@ export function CameraNavOverlay({
   if (!guidance) return null;
 
   const progressPct = Math.round(((guidance.stepIndex + 1) / Math.max(1, guidance.totalSteps)) * 100);
-  const remainingM = Math.max(0, fusedDist?.remainingM ?? guidance.distanceM);
 
   const handleNext = () => {
     pdrRef.current.reset();
@@ -197,7 +327,16 @@ export function CameraNavOverlay({
     setStepIndex((i) => Math.max(0, i - 1));
   };
 
-  // Language-free "Show to Staff" full-screen assistance card.
+  const glassCardStyle = {
+    background: cameraActive ? "rgba(255, 255, 255, 0.78)" : "rgba(255, 255, 255, 0.72)",
+    backdropFilter: "blur(18px) saturate(1.25)",
+    WebkitBackdropFilter: "blur(18px) saturate(1.25)",
+    border: "1px solid rgba(255, 255, 255, 0.85)",
+    boxShadow: "var(--glass-shadow)",
+    color: "var(--text)",
+  } as const;
+
+  // Language-free "Show to Staff" full-screen glossy clay card.
   if (showStaffCard) {
     return (
       <div
@@ -208,8 +347,9 @@ export function CameraNavOverlay({
           position: "fixed",
           inset: 0,
           zIndex: 130,
-          background: "#FFFFFF",
-          color: "#0F172A",
+          background:
+            "radial-gradient(circle at 18% 15%, rgba(168,230,207,0.55), transparent 46%), radial-gradient(circle at 82% 85%, rgba(255,211,165,0.5), transparent 46%), #edf2f7",
+          color: "var(--text)",
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
@@ -222,18 +362,14 @@ export function CameraNavOverlay({
             onClick={() => setShowStaffCard(false)}
             aria-label="Close help card"
             style={{
+              ...glassCardStyle,
               minHeight: 44,
-              minWidth: 44,
-              borderRadius: 12,
-              border: "1px solid #CBD5E1",
-              background: "#F8FAFC",
-              color: "#0F172A",
+              borderRadius: 9999,
               display: "inline-flex",
               alignItems: "center",
-              justifyContent: "center",
               gap: 6,
-              padding: "0 14px",
-              fontWeight: 600,
+              padding: "0 18px",
+              fontWeight: 700,
               cursor: "pointer",
             }}
           >
@@ -241,35 +377,58 @@ export function CameraNavOverlay({
           </button>
         </div>
 
-        <div style={{ textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 18 }}>
+        <div
+          style={{
+            ...glassCardStyle,
+            borderRadius: 32,
+            padding: "40px 28px",
+            maxWidth: 440,
+            width: "100%",
+            margin: "0 auto",
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 18,
+          }}
+        >
           <div
             style={{
-              width: 84,
-              height: 84,
-              borderRadius: 24,
-              background: "#0F766E",
+              width: 92,
+              height: 92,
+              borderRadius: 28,
+              background: "linear-gradient(145deg, #5eead4 0%, #28b5a8 58%, #188b81 100%)",
+              boxShadow: "var(--clay-mint-shadow)",
               color: "#FFFFFF",
               display: "grid",
               placeItems: "center",
             }}
           >
-            <MapPin size={44} strokeWidth={2.2} />
+            <MapPin size={46} strokeWidth={2.3} />
           </div>
-          <div style={{ fontSize: 15, fontWeight: 600, color: "#475569" }}>
+          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text-subtle)" }}>
             Please point me to
           </div>
-          <div style={{ fontSize: 34, fontWeight: 800, lineHeight: 1.12, letterSpacing: "-0.025em", maxWidth: 420 }}>
+          <div
+            style={{
+              fontFamily: "var(--font-display)",
+              fontSize: 34,
+              fontWeight: 800,
+              lineHeight: 1.12,
+              letterSpacing: "-0.025em",
+            }}
+          >
             {destinationLabel}
           </div>
           {destinationFloorLabel && (
             <div
               style={{
-                padding: "8px 18px",
+                padding: "8px 20px",
                 borderRadius: 9999,
-                background: "#F1F5F9",
+                background: "rgba(40,181,168,0.14)",
+                color: "var(--success)",
                 fontSize: 18,
                 fontWeight: 700,
-                color: "#0F172A",
               }}
             >
               Floor {destinationFloorLabel}
@@ -277,7 +436,7 @@ export function CameraNavOverlay({
           )}
         </div>
 
-        <div style={{ textAlign: "center", fontSize: 13, color: "#64748B" }}>
+        <div style={{ textAlign: "center", fontSize: 13, color: "var(--text-subtle)", fontWeight: 600 }}>
           Show this screen to staff or security
         </div>
       </div>
@@ -290,15 +449,16 @@ export function CameraNavOverlay({
         position: "fixed",
         inset: 0,
         zIndex: 120,
-        background: "#0B1220",
-        color: "#FFFFFF",
+        background:
+          "radial-gradient(circle at 15% 18%, rgba(168, 230, 207, 0.58) 0%, transparent 45%), radial-gradient(circle at 86% 24%, rgba(255, 211, 165, 0.55) 0%, transparent 44%), radial-gradient(circle at 52% 92%, rgba(136, 229, 220, 0.42) 0%, transparent 48%), #edf2f7",
+        color: "var(--text)",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
         fontFamily: "var(--font-sans)",
       }}
     >
-      {/* Rear camera background (clean, unblurred, zero sci-fi overlays) */}
+      {/* Rear camera background when available */}
       <video
         ref={videoRef}
         playsInline
@@ -309,98 +469,114 @@ export function CameraNavOverlay({
           width: "100%",
           height: "100%",
           objectFit: "cover",
-          opacity: cameraActive ? 0.86 : 0,
-          transition: "opacity 220ms cubic-bezier(0.23, 1, 0.32, 1)",
+          opacity: cameraActive ? 0.92 : 0,
+          transition: "opacity 240ms var(--ease-soft)",
         }}
       />
 
-      {/* Subtle legibility scrims only at top & bottom */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          inset: 0,
-          background: cameraActive
-            ? "linear-gradient(180deg, rgba(11,18,32,0.78) 0%, rgba(11,18,32,0.18) 38%, rgba(11,18,32,0.28) 62%, rgba(11,18,32,0.92) 100%)"
-            : "#0B1220",
-        }}
-      />
+      {/* Soft frosted atmospheric wash for contrast over bright/dark camera scenes */}
+      {cameraActive && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            inset: 0,
+            background:
+              "linear-gradient(180deg, rgba(237,242,247,0.42) 0%, rgba(237,242,247,0.08) 42%, rgba(237,242,247,0.16) 68%, rgba(237,242,247,0.58) 100%)",
+            pointerEvents: "none",
+          }}
+        />
+      )}
 
-      {/* Minimal Top Bar */}
+      {/* Glossy Glass Top Header */}
       <header
         style={{
           position: "relative",
           zIndex: 2,
-          padding: "14px 16px 10px",
+          padding: "14px 16px 8px",
           display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
+          justifyContent: "center",
         }}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, color: "rgba(255,255,255,0.78)" }}>
-            <span
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: 9999,
-                background: sensorLive ? "#2DD4BF" : "#F59E0B",
-                flexShrink: 0,
-              }}
-            />
-            <span>{destinationFloorLabel ? `Floor ${destinationFloorLabel}` : "Live Guidance"}</span>
-          </div>
-          <div
-            style={{
-              fontSize: 16,
-              fontWeight: 700,
-              letterSpacing: "-0.015em",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {destinationLabel}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close navigation"
+        <div
           style={{
-            minHeight: 44,
-            minWidth: 44,
-            borderRadius: 12,
-            border: "1px solid rgba(255,255,255,0.24)",
-            background: "rgba(15,23,42,0.68)",
-            color: "#FFFFFF",
-            display: "grid",
-            placeItems: "center",
-            cursor: "pointer",
-            flexShrink: 0,
+            ...glassCardStyle,
+            width: "100%",
+            maxWidth: 680,
+            borderRadius: 24,
+            padding: "12px 14px 12px 18px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
           }}
         >
-          <X size={20} />
-        </button>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: "var(--text-subtle)" }}>
+              <span
+                style={{
+                  width: 9,
+                  height: 9,
+                  borderRadius: 9999,
+                  background: sensorLive || gpsStatus === "locked" ? "var(--primary)" : "var(--amber-base)",
+                  boxShadow: sensorLive || gpsStatus === "locked" ? "0 0 0 3px rgba(40,181,168,0.2)" : "0 0 0 3px rgba(243,152,26,0.2)",
+                  flexShrink: 0,
+                }}
+              />
+              <span>
+                Floor {displayFloorLabel} · +{displayFloorRelM.toFixed(1)} m above ground
+              </span>
+            </div>
+            <div
+              style={{
+                fontFamily: "var(--font-display)",
+                fontSize: 17,
+                fontWeight: 800,
+                letterSpacing: "-0.02em",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {destinationLabel}
+            </div>
+            <div style={{ height: 5, borderRadius: 9999, background: "rgba(90,104,130,0.14)", marginTop: 4, overflow: "hidden", boxShadow: "var(--well-inset)" }}>
+              <div
+                style={{
+                  height: "100%",
+                  width: `${progressPct}%`,
+                  borderRadius: 9999,
+                  background: "linear-gradient(90deg, #5eead4, #28b5a8)",
+                  transition: "width 240ms var(--ease-soft)",
+                }}
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close navigation"
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 16,
+              border: "1px solid rgba(255,255,255,0.85)",
+              background: "rgba(255,255,255,0.86)",
+              boxShadow: "0 8px 18px -6px rgba(30,39,56,0.18), inset 0 1px 2px rgba(255,255,255,0.95)",
+              color: "var(--text)",
+              display: "grid",
+              placeItems: "center",
+              cursor: "pointer",
+              flexShrink: 0,
+            }}
+          >
+            <X size={20} strokeWidth={2.4} />
+          </button>
+        </div>
       </header>
 
-      {/* Thin Step Progress Bar */}
-      <div style={{ position: "relative", zIndex: 2, padding: "0 16px" }}>
-        <div style={{ height: 4, borderRadius: 9999, background: "rgba(255,255,255,0.18)", overflow: "hidden" }}>
-          <div
-            style={{
-              height: "100%",
-              width: `${progressPct}%`,
-              background: "#2DD4BF",
-              transition: "width 240ms cubic-bezier(0.23, 1, 0.32, 1)",
-            }}
-          />
-        </div>
-      </div>
-
-      {/* High-Contrast Signage Arrow Center */}
+      {/* Center Glossy Clay Direction Puck */}
       <main
         aria-live="polite"
         style={{
@@ -411,132 +587,291 @@ export function CameraNavOverlay({
           flexDirection: "column",
           alignItems: "center",
           justifyContent: "center",
-          padding: "16px 24px",
+          padding: "8px 18px",
           textAlign: "center",
           gap: 14,
+          overflowY: "auto",
         }}
       >
         <div
           style={{
-            width: 148,
-            height: 148,
-            borderRadius: 36,
-            background: isArrived
-              ? "#0F766E"
-              : guidance.isFloorChange
-                ? "#B45309"
-                : "#0F172A",
-            border: `3px solid ${
-              isArrived ? "#5EEAD4" : guidance.isFloorChange ? "#FCD34D" : "#2DD4BF"
-            }`,
-            display: "grid",
-            placeItems: "center",
+            ...glassCardStyle,
+            borderRadius: 34,
+            padding: "26px 30px",
+            width: "100%",
+            maxWidth: 380,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 14,
           }}
         >
-          {isArrived ? (
-            <Check size={82} strokeWidth={2.8} color="#FFFFFF" />
-          ) : guidance.isFloorChange ? (
-            guidance.floorChangeDirection === "down" ? (
-              <TrendingDown size={80} strokeWidth={2.5} color="#FFFFFF" />
-            ) : (
-              <TrendingUp size={80} strokeWidth={2.5} color="#FFFFFF" />
-            )
-          ) : (
-            <div
-              style={{
-                transform: `rotate(${guidance.relativeArrowDeg}deg)`,
-                transition: "transform 200ms cubic-bezier(0.23, 1, 0.32, 1)",
-                display: "grid",
-                placeItems: "center",
-              }}
-            >
-              <ArrowUp size={84} strokeWidth={2.8} color="#FFFFFF" />
-            </div>
-          )}
-        </div>
-
-        <div>
-          <div style={{ fontSize: 32, fontWeight: 800, letterSpacing: "-0.025em", lineHeight: 1.1 }}>
-            {isArrived ? "Arrived" : guidance.turnLabel}
-          </div>
-          {!isArrived && (
-            <div
-              style={{
-                fontSize: 22,
-                fontWeight: 700,
-                color: "#5EEAD4",
-                marginTop: 4,
-                fontVariantNumeric: "tabular-nums",
-              }}
-            >
-              {remainingM.toFixed(0)} m
-            </div>
-          )}
-        </div>
-
-        <p
-          style={{
-            margin: 0,
-            maxWidth: 340,
-            fontSize: 15,
-            lineHeight: 1.45,
-            color: "rgba(255,255,255,0.92)",
-          }}
-        >
-          {isArrived ? `You have reached ${destinationLabel}.` : guidance.instruction}
-        </p>
-
-        {sceneAnalysis?.status === "OBSTACLE_CAUTION" && (
+          {/* 3D Claymorphic Arrow Puck */}
           <div
-            role="alert"
             style={{
-              padding: "8px 14px",
-              borderRadius: 10,
-              background: "#991B1B",
-              color: "#FFFFFF",
-              fontSize: 13,
-              fontWeight: 600,
+              width: 136,
+              height: 136,
+              borderRadius: 38,
+              background: isArrived
+                ? "linear-gradient(145deg, #5eead4 0%, #1f9b8f 60%, #126b62 100%)"
+                : guidance.isFloorChange
+                  ? "linear-gradient(145deg, #ffd38c 0%, #f3981a 60%, #c7710a 100%)"
+                  : "linear-gradient(145deg, #6ef0e2 0%, #28b5a8 58%, #188b81 100%)",
+              boxShadow: guidance.isFloorChange ? "var(--clay-amber-shadow)" : "var(--clay-mint-shadow)",
+              border: "2px solid rgba(255,255,255,0.68)",
+              display: "grid",
+              placeItems: "center",
+              position: "relative",
             }}
           >
-            Watch ahead — obstacle nearby
+            {/* Glossy top specular sheen */}
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                top: 8,
+                left: 16,
+                right: 16,
+                height: 36,
+                borderRadius: "50%",
+                background: "linear-gradient(180deg, rgba(255,255,255,0.48), rgba(255,255,255,0))",
+                pointerEvents: "none",
+              }}
+            />
+            {isArrived ? (
+              <Check size={72} strokeWidth={3} color="#FFFFFF" />
+            ) : guidance.isFloorChange ? (
+              guidance.floorChangeDirection === "down" ? (
+                <TrendingDown size={70} strokeWidth={2.7} color="#FFFFFF" />
+              ) : (
+                <TrendingUp size={70} strokeWidth={2.7} color="#FFFFFF" />
+              )
+            ) : (
+              <div
+                style={{
+                  transform: `rotate(${guidance.relativeArrowDeg}deg)`,
+                  transition: "transform 200ms var(--ease-soft)",
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <ArrowUp size={74} strokeWidth={3} color="#FFFFFF" />
+              </div>
+            )}
+          </div>
+
+          <div>
+            <div
+              style={{
+                fontFamily: "var(--font-display)",
+                fontSize: 30,
+                fontWeight: 800,
+                letterSpacing: "-0.025em",
+                lineHeight: 1.1,
+                color: "var(--text)",
+              }}
+            >
+              {isArrived ? "Arrived" : guidance.turnLabel}
+            </div>
+            {!isArrived && (
+              <div
+                style={{
+                  fontSize: 22,
+                  fontWeight: 800,
+                  color: "var(--success)",
+                  marginTop: 4,
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                {remainingM.toFixed(1)} m
+              </div>
+            )}
+          </div>
+
+          <p
+            style={{
+              margin: 0,
+              maxWidth: 300,
+              fontSize: 14.5,
+              lineHeight: 1.45,
+              color: "var(--text-muted)",
+              fontWeight: 500,
+            }}
+          >
+            {isArrived ? `You have reached ${destinationLabel}.` : guidance.instruction}
+          </p>
+
+          {/* Corridor segment live progress well */}
+          {!isArrived && !guidance.isFloorChange && (
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 4 }}>
+              <div
+                style={{
+                  height: 8,
+                  borderRadius: 9999,
+                  background: "rgba(90,104,130,0.12)",
+                  boxShadow: "var(--well-inset)",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${segmentPct}%`,
+                    borderRadius: 9999,
+                    background: "linear-gradient(90deg, #5eead4, #28b5a8)",
+                    transition: "width 220ms var(--ease-soft)",
+                  }}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-subtle)", fontWeight: 600 }}>
+                <span>{useGpsLocal ? "GPS + PDR Live" : pdrSteps > 0 ? `${pdrSteps} steps tracked` : "Live sensors ready"}</span>
+                <span className="mono">{segmentPct}%</span>
+              </div>
+            </div>
+          )}
+
+          {sceneAnalysis?.status === "OBSTACLE_CAUTION" && (
+            <div
+              role="alert"
+              style={{
+                padding: "8px 14px",
+                borderRadius: 14,
+                background: "linear-gradient(145deg, #fb7185, #e11d48)",
+                color: "#FFFFFF",
+                fontSize: 12.5,
+                fontWeight: 700,
+                boxShadow: "0 10px 20px -6px rgba(225,29,72,0.4)",
+              }}
+            >
+              Watch ahead — obstacle nearby
+            </div>
+          )}
+        </div>
+
+        {/* Real-Time Coordinates & Altitude Card */}
+        {showTelemetry && (
+          <div
+            style={{
+              ...glassCardStyle,
+              borderRadius: 22,
+              padding: "12px 14px",
+              width: "100%",
+              maxWidth: 420,
+              textAlign: "left",
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 8,
+              fontSize: 11.5,
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 700, color: "var(--text-subtle)" }}>
+                <LocateFixed size={12} color="var(--primary)" /> Your GPS
+              </span>
+              <span className="mono" style={{ fontWeight: 600, fontSize: 11 }}>
+                {liveGps
+                  ? `${liveGps.lat.toFixed(6)}, ${liveGps.lng.toFixed(6)}`
+                  : gpsStatus === "locating"
+                    ? "Locating…"
+                    : "Unavailable"}
+              </span>
+              <span style={{ color: "var(--text-subtle)", fontSize: 10.5 }}>
+                {liveGps ? `±${liveGps.accuracyM.toFixed(0)} m accuracy` : "Allow location for live lock"}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 700, color: "var(--text-subtle)" }}>
+                <Mountain size={12} color="var(--amber-base)" /> Altitude
+              </span>
+              <span className="mono" style={{ fontWeight: 600, fontSize: 11 }}>
+                {liveGps?.altitudeM !== null && liveGps?.altitudeM !== undefined
+                  ? `${liveGps.altitudeM.toFixed(1)} m ASL`
+                  : "No alt sensor"}
+              </span>
+              <span style={{ color: "var(--text-subtle)", fontSize: 10.5 }}>
+                Floor {displayFloorLabel} · +{displayFloorRelM.toFixed(1)} m rel
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 700, color: "var(--text-subtle)" }}>
+                <MapPin size={12} color="var(--primary)" /> {buildingName ? buildingName.slice(0, 18) : "Building"}
+              </span>
+              <span className="mono" style={{ fontWeight: 600, fontSize: 11 }}>
+                {geoRef ? `${geoRef.origin_lat.toFixed(6)}, ${geoRef.origin_lng.toFixed(6)}` : "Unpaired"}
+              </span>
+              <span style={{ color: "var(--text-subtle)", fontSize: 10.5 }}>
+                Local: ({displayLocalX.toFixed(1)} m, {displayLocalY.toFixed(1)} m)
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 700, color: "var(--text-subtle)" }}>
+                <Compass size={12} color="var(--primary)" /> Heading
+              </span>
+              <span className="mono" style={{ fontWeight: 600, fontSize: 11 }}>
+                {deviceHeadingDeg}° · Target {guidance.targetBearingDeg}°
+              </span>
+              <span style={{ color: "var(--text-subtle)", fontSize: 10.5 }}>
+                {northOffsetVerified ? `North +${trueNorthOffsetDeg}° verified` : "Relative compass"}
+              </span>
+            </div>
           </div>
         )}
       </main>
 
-      {/* Clean Bottom Action Dock (1 primary action + Show to Staff + Prev) */}
+      {/* Glossy Bottom Action Dock */}
       <footer
         style={{
           position: "relative",
           zIndex: 2,
-          padding: "12px 16px 24px",
+          padding: "8px 16px 20px",
           display: "flex",
           flexDirection: "column",
           gap: 10,
-          maxWidth: 480,
+          maxWidth: 460,
           width: "100%",
           margin: "0 auto",
         }}
       >
-        <button
-          type="button"
-          onClick={() => setShowStaffCard(true)}
-          style={{
-            minHeight: 44,
-            borderRadius: 12,
-            border: "1px solid rgba(255,255,255,0.22)",
-            background: "rgba(255,255,255,0.1)",
-            color: "#FFFFFF",
-            fontSize: 14,
-            fontWeight: 600,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            cursor: "pointer",
-          }}
-        >
-          <Hand size={17} /> Show Destination to Staff
-        </button>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => setShowStaffCard(true)}
+            style={{
+              ...glassCardStyle,
+              minHeight: 44,
+              borderRadius: 16,
+              fontSize: 13.5,
+              fontWeight: 700,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              cursor: "pointer",
+            }}
+          >
+            <Hand size={16} color="var(--primary)" /> Show Destination to Staff
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowTelemetry((v) => !v)}
+            style={{
+              ...glassCardStyle,
+              minHeight: 44,
+              borderRadius: 16,
+              padding: "0 14px",
+              fontSize: 12,
+              fontWeight: 700,
+              color: showTelemetry ? "var(--success)" : "var(--text-subtle)",
+              cursor: "pointer",
+            }}
+          >
+            {showTelemetry ? "Hide GPS" : "GPS"}
+          </button>
+        </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: 10 }}>
           <button
@@ -545,13 +880,11 @@ export function CameraNavOverlay({
             onClick={handlePrev}
             aria-label="Previous step"
             style={{
+              ...glassCardStyle,
               minHeight: 50,
               minWidth: 50,
-              borderRadius: 14,
-              border: "1px solid rgba(255,255,255,0.22)",
-              background: "rgba(255,255,255,0.08)",
-              color: "#FFFFFF",
-              opacity: stepIndex <= 0 ? 0.35 : 1,
+              borderRadius: 18,
+              opacity: stepIndex <= 0 ? 0.42 : 1,
               display: "grid",
               placeItems: "center",
               cursor: stepIndex <= 0 ? "default" : "pointer",
@@ -565,11 +898,12 @@ export function CameraNavOverlay({
             onClick={isArrived ? onClose : handleNext}
             style={{
               minHeight: 50,
-              borderRadius: 14,
-              border: "none",
-              background: "#14B8A6",
-              color: "#042F2E",
-              fontSize: 16,
+              borderRadius: 18,
+              border: "1px solid rgba(255,255,255,0.6)",
+              background: "linear-gradient(145deg, #5eead4 0%, #28b5a8 60%, #188b81 100%)",
+              boxShadow: "var(--clay-mint-shadow)",
+              color: "#FFFFFF",
+              fontSize: 15.5,
               fontWeight: 800,
               display: "flex",
               alignItems: "center",
@@ -582,7 +916,7 @@ export function CameraNavOverlay({
               ? "Done"
               : guidance.isFloorChange
                 ? `Reached Floor (${guidance.floorChangeDirection === "down" ? "Down" : "Up"})`
-                : "Next Step"}
+                : `Step ${stepIndex + 1} / ${guidance.totalSteps} · Next`}
             {!isArrived && <ChevronRight size={20} />}
           </button>
         </div>
