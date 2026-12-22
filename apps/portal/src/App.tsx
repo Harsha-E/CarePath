@@ -26,6 +26,7 @@ import { AuthScreen } from "./components/AuthScreen.tsx";
 import { FloorEditor2D } from "./components/FloorEditor2D.tsx";
 import { HospitalViewer25D } from "./components/HospitalViewer25D.tsx";
 import { QrCard } from "./components/QrCard.tsx";
+import { useLenis } from "./lib/useLenis.ts";
 import {
   createPendingFloorDraft,
   parseDxfFloorPlan,
@@ -85,6 +86,9 @@ export function App() {
   const [dragOver, setDragOver] = useState(false);
   const [publishMessage, setPublishMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const contentScrollRef = useRef<HTMLElement>(null);
+  const contentInnerRef = useRef<HTMLDivElement>(null);
+  useLenis(contentScrollRef, contentInnerRef, route);
 
   // Load tenant projects on login (Firestore first, localStorage fallback, seed demo if empty).
   useEffect(() => {
@@ -659,7 +663,8 @@ export function App() {
           </div>
         </header>
 
-        <main className="content">
+        <main className="content" ref={contentScrollRef}>
+          <div ref={contentInnerRef}>
           {/* New Project Form */}
           {showNewProj && (
             <form className="card" onSubmit={handleCreateProject} style={{ marginBottom: 20, maxWidth: 560 }}>
@@ -941,7 +946,12 @@ export function App() {
                 <div>
                   <h4 style={{ margin: "0 0 8px" }}>Verification Issues ({activeProject.draft.verification_issues.length})</h4>
                   {activeProject.draft.verification_issues.length === 0 ? (
-                    <div className="notice notice-success">Zero flagged issues. Ready to publish.</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      <div className="notice notice-success">Zero flagged issues. Ready to preview &amp; publish.</div>
+                      <button className="btn btn-primary btn-sm" onClick={() => setRoute("viewer")}>
+                        Open 2.5D Viewer →
+                      </button>
+                    </div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                       {activeProject.draft.verification_issues.map((iss) => (
@@ -1063,6 +1073,9 @@ export function App() {
                 ) : (
                   <div className="notice notice-info">Choose two different nodes to compute an A* route on the canonical navigation graph.</div>
                 )}
+                <button className="btn btn-primary btn-sm" style={{ marginTop: "auto" }} onClick={() => setRoute("publish")}>
+                  Review &amp; Publish →
+                </button>
               </aside>
             </div>
           )}
@@ -1127,6 +1140,7 @@ export function App() {
               </div>
             </div>
           )}
+          </div>
         </main>
       </div>
     </div>

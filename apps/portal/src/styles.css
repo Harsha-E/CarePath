@@ -934,8 +934,11 @@ button, input, select, textarea {
 @media (max-width: 980px) {
   .auth-page { grid-template-columns: 1fr; }
   .auth-hero { display: none; }
-  .app-shell { grid-template-columns: 1fr; }
-  .sidebar { display: none; }
+  .app-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; height: auto; min-height: 100%; overflow: visible; }
+  .sidebar { flex-direction: row; align-items: center; overflow-x: auto; padding: 10px 12px; gap: 10px; }
+  .sidebar .nav-section-label, .sidebar-footer { display: none; }
+  .nav-list { flex-direction: row; flex-wrap: nowrap; }
+  .nav-btn { width: auto; white-space: nowrap; }
   .workspace-split { grid-template-columns: 1fr; height: auto; }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
