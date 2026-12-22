@@ -657,7 +657,7 @@ export function HospitalViewer25D({
           if (shaft) floorGroup.add(shaft);
         }
 
-        if (layers.labels) {
+        if (layers.labels && activeFloorId !== "all") {
           const [lx, ly, lz] = facilityToThree(
             space.label_point[0],
             space.label_point[1],

@@ -77,7 +77,9 @@ export function VisitorTrackingView({
 }: Props) {
   const viewerRef = useRef<HTMLDivElement>(null);
 
-  const selectedAnchorCode = initialAnchorCode?.trim() || qrAnchors.anchors[0]?.short_code || null;
+  const [selectedAnchorOverride, setSelectedAnchorOverride] = useState<string | null>(null);
+  const selectedAnchorCode =
+    selectedAnchorOverride ?? (initialAnchorCode?.trim() || qrAnchors.anchors[0]?.short_code || null);
   const qrResolution = useMemo(() => {
     return resolvePortalQrAnchor({
       facilityId: facility.facility_id,
@@ -202,7 +204,8 @@ export function VisitorTrackingView({
     allFloors.find((f) => f.id === anchor?.floor_id)?.floor_label ?? "G";
 
   // Fail-closed error if an explicitly scanned QR code is invalid/unknown.
-  if (initialAnchorCode && !qrResolution.ok) {
+  if (initialAnchorCode && !selectedAnchorOverride && !qrResolution.ok) {
+    const fallbackAnchor = qrAnchors.anchors[0] ?? null;
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24, background: "#F8FAFC" }}>
         <div
@@ -228,24 +231,45 @@ export function VisitorTrackingView({
           <p style={{ margin: 0, fontSize: 14, color: "#475569", lineHeight: 1.5 }}>
             Please scan a current QR sign posted inside {facility.name}.
           </p>
-          {onExit && (
-            <button
-              type="button"
-              onClick={onExit}
-              style={{
-                marginTop: 4,
-                minHeight: 44,
-                borderRadius: 10,
-                border: "none",
-                background: "#0F766E",
-                color: "#FFFFFF",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              Back
-            </button>
-          )}
+          <div style={{ fontSize: 11.5, color: "#64748B", fontFamily: "var(--font-mono)" }}>
+            {selectedAnchorCode} ({qrResolution.estimate.reason})
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+            {fallbackAnchor && (
+              <button
+                type="button"
+                onClick={() => setSelectedAnchorOverride(fallbackAnchor.short_code)}
+                style={{
+                  minHeight: 44,
+                  borderRadius: 10,
+                  border: "none",
+                  background: "#0F766E",
+                  color: "#FFFFFF",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Start at {fallbackAnchor.short_code}
+              </button>
+            )}
+            {onExit && (
+              <button
+                type="button"
+                onClick={onExit}
+                style={{
+                  minHeight: 44,
+                  borderRadius: 10,
+                  border: "1px solid #CBD5E1",
+                  background: "#FFFFFF",
+                  color: "#0F172A",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Back
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );

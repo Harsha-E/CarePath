@@ -334,6 +334,29 @@ export function App() {
     });
   }, [activeProject, startNodeId, goalNodeId, stepFreeOnly, allowUnverifiedPreview]);
 
+  const navDestinationNodes = useMemo(() => {
+    if (!activeProject) return [];
+    const floorOrder = new Map(
+      activeProject.draft.buildings
+        .flatMap((b) => b.floors)
+        .map((f, i) => [f.id, i])
+    );
+    return activeProject.nav_graph_draft.nodes
+      .filter(
+        (n) =>
+          Boolean(n.label) &&
+          !/^nd_/i.test(n.label ?? "") &&
+          n.kind !== "corridor_waypoint" &&
+          n.kind !== "doorway"
+      )
+      .sort((a, b) => {
+        const fa = floorOrder.get(a.floor_id) ?? 99;
+        const fb = floorOrder.get(b.floor_id) ?? 99;
+        if (fa !== fb) return fa - fb;
+        return (a.label ?? a.id).localeCompare(b.label ?? b.id);
+      });
+  }, [activeProject]);
+
   const searchableDestinations = useMemo(() => {
     if (!activeProject) return [];
     const q = destSearch.trim().toLowerCase();
@@ -2053,22 +2076,37 @@ export function App() {
                   </div>
                 )}
 
-                <div style={{ display: "flex", alignItems: "center", gap: 6, paddingTop: 8, borderTop: "1px solid rgba(15,23,42,0.08)" }}>
-                  <Compass size={16} color="#0f766e" />
-                  <h4 style={{ margin: 0 }}>Accessible Navigation</h4>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, paddingTop: 8, borderTop: "1px solid rgba(15,23,42,0.08)" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Compass size={16} color="#0f766e" />
+                    <h4 style={{ margin: 0 }}>Route</h4>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() => {
+                      const prevStart = startNodeId;
+                      setStartNodeId(goalNodeId);
+                      setGoalNodeId(prevStart);
+                    }}
+                    title="Swap start and destination"
+                  >
+                    Swap
+                  </button>
                 </div>
                 <div className="field" style={{ marginBottom: 8 }}>
-                  <label>Start Node</label>
+                  <label>From</label>
                   <select className="select" value={startNodeId} onChange={(e) => setStartNodeId(e.target.value)}>
-                    {activeProject.nav_graph_draft.nodes.map((n) => (
+                    {navDestinationNodes.map((n) => (
                       <option key={n.id} value={n.id}>{n.label ?? n.id}</option>
                     ))}
                   </select>
                 </div>
                 <div className="field" style={{ marginBottom: 8 }}>
-                  <label>Destination</label>
+                  <label>To</label>
                   <select className="select" value={goalNodeId} onChange={(e) => setGoalNodeId(e.target.value)}>
-                    {activeProject.nav_graph_draft.nodes.map((n) => (
+                    {navDestinationNodes.map((n) => (
                       <option key={n.id} value={n.id}>{n.label ?? n.id}</option>
                     ))}
                   </select>
