@@ -37,6 +37,7 @@ import {
 } from "../lib/pipelines/coordinateTransform.ts";
 import { resolvePortalQrAnchor } from "../lib/pipelines/positioningBridge.ts";
 import { computeRoute } from "../lib/router.ts";
+import { GVP_CALIBRATION } from "../lib/collegeBuilding.ts";
 import { CameraNavOverlay } from "./CameraNavOverlay.tsx";
 
 const HospitalViewer25D = lazy(() =>
@@ -589,6 +590,11 @@ export function VisitorTrackingView({
           destinationFloorLabel={goalFloorLabel}
           buildingName={primaryBuilding?.name}
           geoRef={geoRef}
+          groundAltitudeM={
+            facility.facility_id === "fac_bsr_block" || facility.facility_id === "proj_bsr_block"
+              ? GVP_CALIBRATION.groundAltitudeM
+              : null
+          }
           floors={allFloors}
           trueNorthOffsetDeg={buildingNorth}
           northOffsetVerified={northVerified}

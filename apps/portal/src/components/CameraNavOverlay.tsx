@@ -37,6 +37,7 @@ import {
 } from "../lib/pipelines/cameraSceneAnalyzer.ts";
 import { fuseNavigationDistance } from "../lib/pipelines/depthEstimator.ts";
 import { gpsToFacilityMeters } from "../lib/pipelines/coordinateTransform.ts";
+import { matchFloorByAltitude } from "../lib/collegeBuilding.ts";
 
 export interface NavFloorMeta {
   id: string;
@@ -50,6 +51,7 @@ interface Props {
   destinationFloorLabel?: string;
   buildingName?: string;
   geoRef?: GeoReference | null;
+  groundAltitudeM?: number | null;
   floors?: NavFloorMeta[];
   trueNorthOffsetDeg: number;
   northOffsetVerified: boolean;
@@ -86,6 +88,7 @@ export function CameraNavOverlay({
   destinationFloorLabel,
   buildingName,
   geoRef = null,
+  groundAltitudeM = null,
   floors = [],
   trueNorthOffsetDeg,
   northOffsetVerified,
@@ -159,6 +162,13 @@ export function CameraNavOverlay({
   const displayLocalY = useGpsLocal && liveGps?.localY !== null ? liveGps.localY : interpolatedPos.y;
   const displayFloorLabel = activeFloorMeta?.floor_label ?? destinationFloorLabel ?? "G";
   const displayFloorRelM = activeFloorMeta?.elevation_m ?? 0;
+  const altitudeFloorMatch =
+    liveGps?.altitudeM !== null &&
+    liveGps?.altitudeM !== undefined &&
+    groundAltitudeM !== null &&
+    groundAltitudeM !== undefined
+      ? matchFloorByAltitude(liveGps.altitudeM, groundAltitudeM, floors)
+      : null;
 
   // Haptic alert on turn / floor change / arrival.
   useEffect(() => {
@@ -790,7 +800,11 @@ export function CameraNavOverlay({
                   : "No alt sensor"}
               </span>
               <span style={{ color: "var(--text-subtle)", fontSize: 10.5 }}>
-                Floor {displayFloorLabel} · +{displayFloorRelM.toFixed(1)} m rel
+                {altitudeFloorMatch
+                  ? `Est. Floor ${altitudeFloorMatch.floor.floor_label} (${altitudeFloorMatch.heightAboveGroundM >= 0 ? "+" : ""}${altitudeFloorMatch.heightAboveGroundM.toFixed(1)} m) · Bldg ${groundAltitudeM?.toFixed(1)} m`
+                  : groundAltitudeM !== null
+                    ? `Bldg ${groundAltitudeM.toFixed(1)} m ASL · Floor ${displayFloorLabel} (+${displayFloorRelM.toFixed(1)} m)`
+                    : `Floor ${displayFloorLabel} · +${displayFloorRelM.toFixed(1)} m rel (ground alt unset)`}
               </span>
             </div>
 

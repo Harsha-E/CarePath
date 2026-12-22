@@ -29,6 +29,41 @@ import {
   type VerificationIssue,
   type Wall,
 } from "../../../../contracts/ts/index.ts";
+
+/**
+ * Single calibration anchor for Prof B. Sarwasware Rao Block (GVP Rushikonda).
+ * Update `groundAltitudeM` once measured on-site (e.g., Floor G Main Entrance ASL altitude).
+ * Leave `null` until physically measured so CarePath never fabricates an altitude reading.
+ */
+export const GVP_CALIBRATION = {
+  originLat: 17.777413,
+  originLng: 83.375203,
+  magneticDeclinationDeg: -0.8,
+  trueNorthOffsetDeg: 20.5,
+  groundAltitudeM: null as number | null,
+  referenceLabel: "Main Entrance (Floor G)",
+};
+
+export function matchFloorByAltitude<T extends { floor_label: string; elevation_m: number }>(
+  userAltitudeM: number,
+  groundAltitudeM: number,
+  floors: T[]
+): { floor: T; heightAboveGroundM: number; deltaM: number } | null {
+  if (!Number.isFinite(userAltitudeM) || !Number.isFinite(groundAltitudeM) || floors.length === 0) {
+    return null;
+  }
+  const heightAboveGroundM = userAltitudeM - groundAltitudeM;
+  let best = floors[0];
+  let bestDelta = Math.abs(best.elevation_m - heightAboveGroundM);
+  for (let i = 1; i < floors.length; i++) {
+    const d = Math.abs(floors[i].elevation_m - heightAboveGroundM);
+    if (d < bestDelta) {
+      best = floors[i];
+      bestDelta = d;
+    }
+  }
+  return { floor: best, heightAboveGroundM, deltaM: bestDelta };
+}
 import type { HospitalProject } from "./types.ts";
 
 export const GVP_LAYOUT_REV = "gvp-ortho-v3";

@@ -25,6 +25,7 @@ import {
 import {
   COLLEGE_BLUEPRINT_INSPECTION,
   createCollegeBuildingProject,
+  GVP_CALIBRATION,
   getProvenanceTier,
 } from "./lib/collegeBuilding.ts";
 import {
@@ -2690,6 +2691,11 @@ export function App() {
           destinationLabel={computedRoute.nodes[computedRoute.nodes.length - 1]?.label ?? "Destination"}
           buildingName={activeProject.draft.buildings[0]?.name}
           geoRef={activeProject.draft.buildings[0]?.geo_reference ?? null}
+          groundAltitudeM={
+            activeProject.id === "fac_bsr_block" || activeProject.id === "proj_bsr_block"
+              ? GVP_CALIBRATION.groundAltitudeM
+              : null
+          }
           floors={allFloors}
           trueNorthOffsetDeg={activeProject.draft.buildings[0]?.true_north_offset_deg ?? 0}
           northOffsetVerified={activeProject.draft.buildings[0]?.north_offset_verified ?? false}
