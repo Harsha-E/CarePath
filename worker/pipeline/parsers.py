@@ -10,7 +10,7 @@ import ezdxf
 import numpy as np
 import pdfplumber
 import pypdfium2 as pdfium
-from svgelements import Line, Path as SvgPath, Polygon as SvgPolygon, Polyline, Rect, SVG, Text as SvgText
+from svgelements import Line, Path as SvgPath, Polygon as SvgPolygon, Polyline, Rect, SimpleLine, SVG, Text as SvgText
 
 from worker.adapters.base import enforce_commercial_license
 from worker.pipeline.geometry import RawParseBundle, RawSegment, RawTextLabel
@@ -101,7 +101,7 @@ def parse_svg_file(file_path: Path, source_id: str, scale_to_m: float = 0.05) ->
 
     for el in svg.elements():
         layer = str(el.values.get("id") or "SVG")
-        if isinstance(el, Line):
+        if isinstance(el, (Line, SimpleLine)):
             if el.x1 is not None and el.y1 is not None and el.x2 is not None and el.y2 is not None:
                 segments.append(RawSegment(float(el.x1), -float(el.y1), float(el.x2), -float(el.y2), layer=layer, confidence=0.92))
         elif isinstance(el, Rect):
