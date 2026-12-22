@@ -414,7 +414,7 @@ function buildOrthogonalCorridorFloor(params: {
 
       const dIn = Math.max(0.4, Number(Math.hypot(dx - mx, dy - my).toFixed(2)));
       edges.push(
-        mkWalkEdge(`ed_${r.id}_in`, roomNodeId, doorWpId, dIn, r.doorWidthM ?? 1.0, `Enter/exit ${r.name}`)
+        mkWalkEdge(`ed_${r.id}_in`, roomNodeId, doorWpId, dIn, r.doorWidthM ?? 1.0, `Exit ${r.name}.`)
       );
 
       // Snap doorway orthogonally onto the nearest walkable corridor centerline!
@@ -466,7 +466,7 @@ function buildOrthogonalCorridorFloor(params: {
           b.id,
           dist,
           2.2,
-          `Walk along ${seg.label}`
+          `Walk along ${seg.label}.`
         )
       );
     }
@@ -832,12 +832,12 @@ export function createCollegeBuildingProject(
 
   // Vertical stair transitions across all 3 staircases
   const stairEdges: NavEdge[] = [
-    ["ed_vc_stw_67", "nd_st_w_f6", "nd_st_w_f7", "vc_stair_west", "Take West Courtyard Stair from Floor G to Floor 1"],
-    ["ed_vc_stw_78", "nd_st_w_f7", "nd_st_w_f8", "vc_stair_west", "Take West Courtyard Stair from Floor 1 to Floor 2"],
-    ["ed_vc_ste_67", "nd_st_e_f6", "nd_st_e_f7", "vc_stair_east", "Take East Courtyard Stair from Floor G to Floor 1"],
-    ["ed_vc_ste_78", "nd_st_e_f7", "nd_st_e_f8", "vc_stair_east", "Take East Courtyard Stair from Floor 1 to Floor 2"],
-    ["ed_vc_stnw_67", "nd_st_nw_f6", "nd_st_nw_f7", "vc_stair_nw", "Take NW Staircase from Floor G to Floor 1"],
-    ["ed_vc_stnw_78", "nd_st_nw_f7", "nd_st_nw_f8", "vc_stair_nw", "Take NW Staircase from Floor 1 to Floor 2"],
+    ["ed_vc_stw_67", "nd_st_w_f6", "nd_st_w_f7", "vc_stair_west", "Take West Courtyard Stair from Floor G to Floor 1."],
+    ["ed_vc_stw_78", "nd_st_w_f7", "nd_st_w_f8", "vc_stair_west", "Take West Courtyard Stair from Floor 1 to Floor 2."],
+    ["ed_vc_ste_67", "nd_st_e_f6", "nd_st_e_f7", "vc_stair_east", "Take East Courtyard Stair from Floor G to Floor 1."],
+    ["ed_vc_ste_78", "nd_st_e_f7", "nd_st_e_f8", "vc_stair_east", "Take East Courtyard Stair from Floor 1 to Floor 2."],
+    ["ed_vc_stnw_67", "nd_st_nw_f6", "nd_st_nw_f7", "vc_stair_nw", "Take NW Staircase from Floor G to Floor 1."],
+    ["ed_vc_stnw_78", "nd_st_nw_f7", "nd_st_nw_f8", "vc_stair_nw", "Take NW Staircase from Floor 1 to Floor 2."],
   ].map(([id, from, to, vcId, instr]) => ({
     id,
     from_node_id: from,

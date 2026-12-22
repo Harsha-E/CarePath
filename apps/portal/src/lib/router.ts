@@ -163,15 +163,76 @@ export function computeRoute(
       }
 
       const nodes = nodeIds.map((id) => nodesById.get(id)!);
-      const steps: RouteStep[] = hops.map(({ edge, reversed }, idx) => {
+      const dedupeRoomCode = (label: string): string => {
+        const m = label.match(/^([A-Za-z0-9()/-]+)\s+[—–-]\s+\1\b\s*(.*)$/);
+        return m ? `${m[1]} ${m[2]}`.trim() : label.trim();
+      };
+      const cleanLabel = (n: NavNode): string => {
+        if (n.label && !/^nd_/i.test(n.label)) return dedupeRoomCode(n.label);
+        if (n.kind === "doorway") return "the doorway";
+        if (n.kind === "corridor_waypoint" || n.kind === "junction") return "the corridor";
+        if (n.kind === "elevator_landing") return "the elevator";
+        if (n.kind === "stair_landing") return "the stairs";
+        if (n.kind === "ramp_landing") return "the ramp";
+        if (n.kind === "entrance") return "the entrance";
+        return "next point";
+      };
+      const ensurePeriod = (text: string): string => {
+        const t = text.trim();
+        return /[.!?]$/.test(t) ? t : `${t}.`;
+      };
+      const formatMeters = (m: number): string =>
+        m >= 10 ? `${Math.round(m)} m` : `${Number(m.toFixed(1))} m`;
+
+      const rawSteps: RouteStep[] = hops.map(({ edge, reversed }, idx) => {
         const fromNode = nodes[idx];
         const toNode = nodes[idx + 1];
-        const defaultInstruction =
-          fromNode.floor_id !== toNode.floor_id
-            ? `Take ${edge.mode} to ${toNode.label ?? toNode.floor_id}.`
-            : `Proceed ${edge.distance_m.toFixed(1)} m from ${fromNode.label ?? fromNode.id} to ${toNode.label ?? toNode.id}.`;
-        // Never emit a forward-only template when traversing a bidirectional edge in reverse.
-        const instruction = !reversed && edge.instruction_template ? edge.instruction_template : defaultInstruction;
+        const nextNode = nodes[idx + 2];
+        const fromName = cleanLabel(fromNode);
+        const toName = cleanLabel(toNode);
+        const nextName = nextNode ? cleanLabel(nextNode) : null;
+
+        let instruction: string;
+        if (fromNode.floor_id !== toNode.floor_id) {
+          const rawTpl = !reversed && edge.instruction_template ? edge.instruction_template : null;
+          instruction =
+            rawTpl && !/\bnd_[a-z0-9_]+/i.test(rawTpl)
+              ? ensurePeriod(rawTpl)
+              : `Take ${edge.mode === "elevator" ? "the elevator" : "the stairs"} to ${toName}.`;
+        } else if (fromNode.kind === "room_centroid" && toNode.kind === "doorway") {
+          instruction = `Exit ${fromName}.`;
+        } else if (fromNode.kind === "doorway" && toNode.kind === "room_centroid") {
+          instruction = `Enter ${toName}.`;
+        } else if (toNode.kind === "doorway") {
+          instruction =
+            nextNode?.kind === "room_centroid" && nextName
+              ? `Proceed to ${nextName}.`
+              : `Proceed to the doorway.`;
+        } else if (fromNode.kind === "doorway" && (toNode.kind === "corridor_waypoint" || toNode.kind === "junction")) {
+          instruction = `Walk along the corridor.`;
+        } else if (fromNode.kind === "stair_landing" && (toNode.kind === "corridor_waypoint" || toNode.kind === "junction")) {
+          instruction = `Exit the stairs into the corridor.`;
+        } else if (toNode.kind === "stair_landing") {
+          instruction = `Head to ${toName}.`;
+        } else if (toNode.kind === "elevator_landing") {
+          instruction = `Head to ${toName}.`;
+        } else {
+          const rawTpl = !reversed && edge.instruction_template ? edge.instruction_template : null;
+          const sanitized =
+            rawTpl &&
+            !/\bnd_[a-z0-9_]+/i.test(rawTpl) &&
+            !/^enter\/exit\b/i.test(rawTpl) &&
+            !/^access\b/i.test(rawTpl) &&
+            !/^step onto\b/i.test(rawTpl)
+              ? ensurePeriod(rawTpl)
+              : null;
+          instruction =
+            sanitized ??
+            (toName === "the corridor"
+              ? `Walk along the corridor.`
+              : `Walk ${formatMeters(edge.distance_m)} toward ${toName}.`);
+        }
+
         return {
           edgeId: edge.id,
           fromNode,
@@ -184,6 +245,61 @@ export function computeRoute(
           reversed,
         };
       });
+
+      // Shortlist & coalesce consecutive same-floor corridor/walk micro-steps so visitors
+      // never see repetitive "Walk along X" rows (3D polyline `nodes` remain untouched).
+      const isCorridorWalk = (s: RouteStep): boolean =>
+        s.mode === "walk" &&
+        s.fromNode.floor_id === s.toNode.floor_id &&
+        (s.instruction.startsWith("Walk along ") || s.instruction.startsWith("Walk "));
+
+      const steps: RouteStep[] = [];
+      for (const st of rawSteps) {
+        const prev = steps[steps.length - 1];
+        if (
+          prev &&
+          prev.floorId === st.floorId &&
+          isCorridorWalk(prev) &&
+          isCorridorWalk(st) &&
+          prev.instruction === st.instruction
+        ) {
+          prev.toNode = st.toNode;
+          prev.distanceM = Number((prev.distanceM + st.distanceM).toFixed(2));
+          prev.estimatedTimeS = prev.estimatedTimeS + st.estimatedTimeS;
+          continue;
+        }
+        // Collapse generic "Walk along the corridor." into a named corridor step right next to it
+        if (
+          prev &&
+          prev.floorId === st.floorId &&
+          prev.mode === "walk" &&
+          st.mode === "walk" &&
+          ((prev.instruction === "Walk along the corridor." && st.instruction.startsWith("Walk along ")) ||
+            (st.instruction === "Walk along the corridor." && prev.instruction.startsWith("Walk along ")))
+        ) {
+          if (prev.instruction === "Walk along the corridor.") prev.instruction = st.instruction;
+          prev.toNode = st.toNode;
+          prev.distanceM = Number((prev.distanceM + st.distanceM).toFixed(2));
+          prev.estimatedTimeS = prev.estimatedTimeS + st.estimatedTimeS;
+          continue;
+        }
+        // Merge doorway "Proceed to <Room>." immediately followed by "Enter <Room>."
+        if (
+          prev &&
+          prev.floorId === st.floorId &&
+          prev.toNode.kind === "doorway" &&
+          st.toNode.kind === "room_centroid" &&
+          prev.instruction.startsWith("Proceed to ") &&
+          st.instruction.startsWith("Enter ")
+        ) {
+          prev.toNode = st.toNode;
+          prev.distanceM = Number((prev.distanceM + st.distanceM).toFixed(2));
+          prev.estimatedTimeS = prev.estimatedTimeS + st.estimatedTimeS;
+          prev.instruction = st.instruction;
+          continue;
+        }
+        steps.push({ ...st });
+      }
 
       const totalDistanceM = steps.reduce((s, st) => s + st.distanceM, 0);
       const totalTimeS = steps.reduce((s, st) => s + st.estimatedTimeS, 0);
