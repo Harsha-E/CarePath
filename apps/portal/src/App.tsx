@@ -52,7 +52,8 @@ const HospitalViewer25D = lazy(() =>
 );
 
 const WORKER_API_URL =
-  (import.meta.env.VITE_WORKER_API_URL as string | undefined)?.trim().replace(/\/$/, "") ?? "";
+  (import.meta.env.VITE_WORKER_API_URL as string | undefined)?.trim().replace(/\/$/, "") ||
+  (import.meta.env.DEV ? "http://127.0.0.1:8000" : "");
 import type {
   AuthUser,
   HospitalProject,
@@ -60,6 +61,17 @@ import type {
   PortalRoute,
   ProcessingJob,
 } from "./lib/types.ts";
+import { FURNITURE_CATALOG_LIST } from "./lib/arch3d/catalogMeta.ts";
+import type {
+  FurnitureAssetId,
+  LayerVisibility,
+  PlacedAsset,
+  PresentationMode,
+  QualityPreset,
+  SceneAssetOverrides,
+  SceneValidationIssue,
+  SelectableEntity,
+} from "./lib/arch3d/types.ts";
 
 export function App() {
   // Restore session strictly from Firebase Auth state (never trust localStorage user object).
@@ -76,6 +88,27 @@ export function App() {
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
   const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
+  const [presentationMode, setPresentationMode] = useState<PresentationMode>("cutaway_multi");
+  const [explodeFactor, setExplodeFactor] = useState<number>(0.65);
+  const [quality, setQuality] = useState<QualityPreset>("balanced");
+  const [layers, setLayers] = useState<LayerVisibility>({
+    walls: true,
+    windows: true,
+    furniture: true,
+    labels: true,
+    navOverlay: true,
+    openings: true,
+  });
+  const [selectedEntity, setSelectedEntity] = useState<SelectableEntity | null>(null);
+  const [assetOverrides, setAssetOverrides] = useState<SceneAssetOverrides>({
+    moved: {},
+    removedIds: [],
+    added: [],
+  });
+  const [sceneReport, setSceneReport] = useState<{
+    assets: PlacedAsset[];
+    issues: SceneValidationIssue[];
+  }>({ assets: [], issues: [] });
 
   // Navigation state
   const [startNodeId, setStartNodeId] = useState<string>("");
@@ -376,20 +409,24 @@ export function App() {
       return;
     }
 
-    if (!WORKER_API_URL) {
-      const msg = "Geometry worker URL (VITE_WORKER_API_URL) is not configured. Source preserved; no authoritative model was generated.";
-      appendJobTransition(jobId, "failed_retryable", 15, msg, {
-        error: { code: "WORKER_UNAVAILABLE", message: msg, retryable: true, stage: "queue" },
-      });
-      return;
-    }
-
     appendJobTransition(
       jobId,
       "queued",
       20,
-      `Submitting to configured worker (${WORKER_API_URL}).`
+      WORKER_API_URL
+        ? `Submitting to configured worker (${WORKER_API_URL}).`
+        : "Checking geometry worker configuration."
     );
+
+    if (!WORKER_API_URL) {
+      const msg =
+        "Geometry worker URL (VITE_WORKER_API_URL) is not configured. Source preserved; no authoritative model was generated.";
+      setUploadError(msg);
+      appendJobTransition(jobId, "failed_retryable", 20, msg, {
+        error: { code: "WORKER_UNAVAILABLE", message: msg, retryable: true, stage: "queue" },
+      });
+      return;
+    }
 
     try {
       const form = new FormData();
@@ -508,6 +545,7 @@ export function App() {
       appendJobTransition(jobId, "failed_retryable", 20, msg, {
         error: { code: "WORKER_ERROR", message: msg, retryable: true, stage: "parse" },
       });
+      setUploadError(`${msg} (Worker: ${WORKER_API_URL})`);
     }
   };
 
@@ -910,6 +948,7 @@ export function App() {
                         <span className={`pill ${
                           job.state === "completed" ? "pill-success" :
                           job.state === "validation_failed" || job.state === "failed_terminal" ? "pill-danger" :
+                          job.state === "failed_retryable" ? "pill-warning" :
                           job.state === "cancelled" ? "pill-neutral" : "pill-accent"
                         }`}>
                           {job.state}
@@ -1039,27 +1078,101 @@ export function App() {
                     ))}
                   </div>
                   <div className="toolbar-group">
+                    <button
+                      className={`btn btn-sm ${presentationMode === "single_floor" ? "btn-primary" : ""}`}
+                      onClick={() => {
+                        setPresentationMode("single_floor");
+                        if (activeFloorId === "all" && allFloors[0]) setActiveFloorId(allFloors[0].id);
+                      }}
+                    >
+                      Single Floor
+                    </button>
+                    <button
+                      className={`btn btn-sm ${presentationMode === "cutaway_multi" ? "btn-primary" : ""}`}
+                      onClick={() => {
+                        setPresentationMode("cutaway_multi");
+                        setActiveFloorId("all");
+                      }}
+                    >
+                      Cutaway
+                    </button>
+                    <button
+                      className={`btn btn-sm ${presentationMode === "exploded" ? "btn-primary" : ""}`}
+                      onClick={() => {
+                        setPresentationMode("exploded");
+                        setActiveFloorId("all");
+                      }}
+                    >
+                      Exploded
+                    </button>
+                    {presentationMode === "exploded" && (
+                      <input
+                        type="range"
+                        min={0}
+                        max={1.5}
+                        step={0.05}
+                        value={explodeFactor}
+                        onChange={(e) => setExplodeFactor(Number(e.target.value))}
+                        style={{ width: 72, accentColor: "#0f766e" }}
+                        title="Exploded floor separation"
+                      />
+                    )}
                     <button className={`btn btn-sm ${viewMode === "isometric" ? "btn-primary" : ""}`} onClick={() => setViewMode("isometric")}>
-                      Isometric
+                      Iso
                     </button>
                     <button className={`btn btn-sm ${viewMode === "topdown" ? "btn-primary" : ""}`} onClick={() => { setAutoRotate(false); setViewMode("topdown"); }}>
-                      Top-Down
+                      Top
                     </button>
                     <button
                       className={`btn btn-sm ${autoRotate ? "btn-primary" : ""}`}
                       onClick={() => { setViewMode("isometric"); setAutoRotate((v) => !v); }}
                       title="Toggle 360° interactive turnaround view"
                     >
-                      <RotateCw size={13} /> {autoRotate ? "Stop Spin" : "Turnaround"}
+                      <RotateCw size={13} /> {autoRotate ? "Stop" : "Spin"}
                     </button>
                     <button
                       className="btn btn-sm"
                       onClick={() => { setAutoRotate(false); setResetSignal((n) => n + 1); }}
                       title="Reset camera angle"
                     >
-                      <RotateCcw size={13} /> Reset
+                      <RotateCcw size={13} />
                     </button>
+                    <select
+                      className="select"
+                      value={quality}
+                      onChange={(e) => setQuality(e.target.value as QualityPreset)}
+                      style={{ height: 28, fontSize: 11.5, padding: "0 6px", width: 92 }}
+                      title="Rendering quality preset"
+                    >
+                      <option value="high">High</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="performance">Perf</option>
+                    </select>
                   </div>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", padding: "6px 12px", borderBottom: "1px solid rgba(15,23,42,0.06)", fontSize: 11.5 }}>
+                  {(
+                    [
+                      ["walls", "Walls"],
+                      ["windows", "Windows"],
+                      ["openings", "Doors"],
+                      ["furniture", "Furniture"],
+                      ["labels", "Labels"],
+                      ["navOverlay", "Nav"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      className={`btn btn-sm ${layers[key] ? "btn-primary" : ""}`}
+                      style={{ padding: "2px 8px", fontSize: 11 }}
+                      onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <span style={{ marginLeft: "auto", color: "var(--text-subtle)", alignSelf: "center" }}>
+                    {sceneReport.assets.length} asset(s) · {sceneReport.issues.filter((i) => i.severity === "error").length} err · {sceneReport.issues.filter((i) => i.severity === "warning").length} warn · {sceneReport.issues.filter((i) => i.kind === "review").length} review
+                  </span>
                 </div>
                 <Suspense
                   fallback={
@@ -1073,11 +1186,19 @@ export function App() {
                     navGraph={activeProject.nav_graph_draft}
                     activeFloorId={activeFloorId}
                     viewMode={viewMode}
+                    presentationMode={presentationMode}
+                    explodeFactor={explodeFactor}
+                    quality={quality}
+                    layers={layers}
+                    assetOverrides={assetOverrides}
                     autoRotate={autoRotate}
                     resetSignal={resetSignal}
                     route={computedRoute}
                     selectedSpaceId={selectedSpaceId}
+                    selectedEntity={selectedEntity}
                     onSelectSpace={setSelectedSpaceId}
+                    onSelectEntity={setSelectedEntity}
+                    onSceneReport={setSceneReport}
                   />
                 </Suspense>
               </div>
@@ -1132,6 +1253,101 @@ export function App() {
                 ) : (
                   <div className="notice notice-info">Choose two different nodes to compute an A* route on the canonical navigation graph.</div>
                 )}
+
+                {selectedEntity && (
+                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid rgba(15,23,42,0.08)", fontSize: 12 }}>
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                      Selected {selectedEntity.kind}: {selectedEntity.name}
+                    </div>
+                    {selectedEntity.dimensions && (
+                      <div className="mono" style={{ fontSize: 11, color: "var(--text-subtle)" }}>{selectedEntity.dimensions}</div>
+                    )}
+                    {selectedEntity.kind === "space" && selectedEntity.meta && (
+                      <div style={{ fontSize: 11.5, color: "var(--text-subtle)", marginTop: 2 }}>{selectedEntity.meta}</div>
+                    )}
+                    {selectedEntity.kind === "asset" && (() => {
+                      const currentAsset = sceneReport.assets.find((a) => a.id === selectedEntity.id);
+                      if (!currentAsset) return null;
+                      const moveBy = (dx: number, dy: number, dRot = 0) => {
+                        setAssetOverrides((prev) => ({
+                          ...prev,
+                          moved: {
+                            ...prev.moved,
+                            [currentAsset.id]: {
+                              x: Number((currentAsset.x + dx).toFixed(2)),
+                              y: Number((currentAsset.y + dy).toFixed(2)),
+                              rotationRad: currentAsset.rotationRad + dRot,
+                              assetId: currentAsset.assetId,
+                            },
+                          },
+                        }));
+                      };
+                      return (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                          <div style={{ fontSize: 11, color: "var(--text-subtle)" }}>
+                            Origin: <strong>{currentAsset.origin}</strong> ({Math.round(currentAsset.confidence * 100)}%)
+                          </div>
+                          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                            <button className="btn btn-sm" onClick={() => moveBy(-0.25, 0)}>← X</button>
+                            <button className="btn btn-sm" onClick={() => moveBy(0.25, 0)}>X →</button>
+                            <button className="btn btn-sm" onClick={() => moveBy(0, 0.25)}>↑ Y</button>
+                            <button className="btn btn-sm" onClick={() => moveBy(0, -0.25)}>↓ Y</button>
+                            <button className="btn btn-sm" onClick={() => moveBy(0, 0, Math.PI / 4)}>↻ 45°</button>
+                            <button
+                              className="btn btn-sm"
+                              style={{ color: "#b91c1c" }}
+                              onClick={() => {
+                                setAssetOverrides((prev) => ({
+                                  ...prev,
+                                  removedIds: [...prev.removedIds, currentAsset.id],
+                                }));
+                                setSelectedEntity(null);
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                          <select
+                            className="select"
+                            style={{ fontSize: 11.5 }}
+                            value={currentAsset.assetId}
+                            onChange={(e) => {
+                              const nextId = e.target.value as FurnitureAssetId;
+                              setAssetOverrides((prev) => ({
+                                ...prev,
+                                moved: {
+                                  ...prev.moved,
+                                  [currentAsset.id]: {
+                                    x: currentAsset.x,
+                                    y: currentAsset.y,
+                                    rotationRad: currentAsset.rotationRad,
+                                    assetId: nextId,
+                                  },
+                                },
+                              }));
+                            }}
+                          >
+                            {FURNITURE_CATALOG_LIST.map((item) => (
+                              <option key={item.id} value={item.id}>{item.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {sceneReport.issues.length > 0 && (
+                  <div style={{ marginTop: 10, fontSize: 11.5, maxHeight: 130, overflowY: "auto" }}>
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>Scene Checks ({sceneReport.issues.length})</div>
+                    {sceneReport.issues.slice(0, 8).map((iss) => (
+                      <div key={iss.id} style={{ padding: "3px 0", borderBottom: "1px solid rgba(15,23,42,0.05)", color: iss.severity === "error" ? "#b91c1c" : iss.severity === "warning" ? "#b45309" : "var(--text-subtle)" }}>
+                        [{iss.kind}] {iss.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <button className="btn btn-primary btn-sm" style={{ marginTop: "auto" }} onClick={() => setRoute("publish")}>
                   Review &amp; Publish →
                 </button>

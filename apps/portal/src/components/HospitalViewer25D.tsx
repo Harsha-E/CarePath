@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -8,27 +8,57 @@ import {
   type NavigationGraph,
   type Space,
 } from "../../../../contracts/ts/index.ts";
-import {
-  buildHospitalBed,
-  buildPottedPlant,
-  buildReceptionDesk,
-  buildWaitingBench,
-  createHospitalMaterials,
-  type HospitalMaterialSet,
-} from "../lib/pbrMaterials.ts";
+import { createHospitalMaterials, type HospitalMaterialSet } from "../lib/pbrMaterials.ts";
 import type { ComputedRoute } from "../lib/router.ts";
+import { classifyFloorSpaces } from "../lib/arch3d/roomClassifier.ts";
+import { generateFloorFurniture } from "../lib/arch3d/placementEngine.ts";
+import { validateFacilityScene } from "../lib/arch3d/sceneValidator.ts";
+import { buildFurnitureAsset } from "../lib/arch3d/assetBuilders.ts";
+import {
+  buildElevatorShaftInSpace,
+  buildFloorSlabsGroup,
+  buildFloorWallsGroup,
+  buildSpaceShape,
+  buildStaircaseInSpace,
+} from "../lib/arch3d/architectureBuilder.ts";
+import type {
+  LayerVisibility,
+  PlacedAsset,
+  PresentationMode,
+  QualityPreset,
+  SceneAssetOverrides,
+  SceneValidationIssue,
+  SelectableEntity,
+} from "../lib/arch3d/types.ts";
 
 interface Props {
   facility: FacilityModel;
   navGraph: NavigationGraph;
   activeFloorId: string | "all";
   viewMode: "isometric" | "topdown";
+  presentationMode?: PresentationMode;
+  explodeFactor?: number;
+  quality?: QualityPreset;
+  layers?: LayerVisibility;
+  assetOverrides?: SceneAssetOverrides;
   route: ComputedRoute | null;
   selectedSpaceId: string | null;
+  selectedEntity?: SelectableEntity | null;
   autoRotate?: boolean;
   resetSignal?: number;
   onSelectSpace?: (spaceId: string | null) => void;
+  onSelectEntity?: (entity: SelectableEntity | null) => void;
+  onSceneReport?: (report: { assets: PlacedAsset[]; issues: SceneValidationIssue[] }) => void;
 }
+
+const DEFAULT_LAYERS: LayerVisibility = {
+  walls: true,
+  windows: true,
+  furniture: true,
+  labels: true,
+  navOverlay: true,
+  openings: true,
+};
 
 const SPACE_TINTS: Record<Space["type"], number> = {
   lobby: 0xeef5fb,
@@ -47,56 +77,68 @@ const SPACE_TINTS: Record<Space["type"], number> = {
 function makeLabelSprite(text: string): THREE.Sprite {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d")!;
-  ctx.font = "600 26px 'Plus Jakarta Sans', -apple-system, sans-serif";
-  const width = Math.max(120, Math.ceil(ctx.measureText(text).width) + 34);
+  ctx.font = "600 24px 'Plus Jakarta Sans', -apple-system, sans-serif";
+  const width = Math.max(110, Math.ceil(ctx.measureText(text).width) + 30);
   canvas.width = width;
-  canvas.height = 52;
+  canvas.height = 48;
 
-  ctx.fillStyle = "rgba(30, 39, 56, 0.84)";
+  ctx.fillStyle = "rgba(24, 34, 52, 0.86)";
   ctx.beginPath();
-  ctx.roundRect(0, 4, width, 44, 22);
+  ctx.roundRect(0, 4, width, 40, 20);
   ctx.fill();
 
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.font = "600 24px 'Plus Jakarta Sans', -apple-system, sans-serif";
+  ctx.font = "600 22px 'Plus Jakarta Sans', -apple-system, sans-serif";
   ctx.fillStyle = "#ffffff";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(text, width / 2, 26);
+  ctx.fillText(text, width / 2, 24);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(width / 58, 52 / 58, 1);
+  sprite.scale.set(width / 62, 48 / 62, 1);
   sprite.renderOrder = 20;
   return sprite;
 }
 
-function spaceBounds(ring: Array<[number, number]>) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const [x, y] of ring) {
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
+function disposeGroupResources(group: THREE.Group, sharedMats: HospitalMaterialSet) {
+  const shared = new Set<THREE.Material>(
+    Object.values(sharedMats).filter((v): v is THREE.Material => v instanceof THREE.Material)
+  );
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.geometry.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m && !shared.has(m)) m.dispose();
+      }
+    } else if (obj instanceof THREE.Sprite) {
+      obj.material.map?.dispose();
+      obj.material.dispose();
+    }
+  });
+}
+
+function computeFacilityCenter(facility: FacilityModel) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const bld of facility.buildings) {
+    for (const flr of bld.floors) {
+      minX = Math.min(minX, flr.bounds_m.min_x);
+      maxX = Math.max(maxX, flr.bounds_m.max_x);
+      minY = Math.min(minY, flr.bounds_m.min_y);
+      maxY = Math.max(maxY, flr.bounds_m.max_y);
+    }
   }
-  return {
-    minX,
-    minY,
-    maxX,
-    maxY,
-    w: maxX - minX,
-    h: maxY - minY,
-    cx: (minX + maxX) / 2,
-    cy: (minY + maxY) / 2,
-  };
+  if (!Number.isFinite(minX)) {
+    return { cx: 12, cy: 7, span: 28 };
+  }
+  const span = Math.max(18, Math.max(maxX - minX, maxY - minY));
+  return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, span };
 }
 
 export function HospitalViewer25D({
@@ -104,91 +146,130 @@ export function HospitalViewer25D({
   navGraph,
   activeFloorId,
   viewMode,
+  presentationMode = "cutaway_multi",
+  explodeFactor = 0,
+  quality = "balanced",
+  layers = DEFAULT_LAYERS,
+  assetOverrides,
   route,
   selectedSpaceId,
+  selectedEntity = null,
   autoRotate = false,
   resetSignal = 0,
   onSelectSpace,
+  onSelectEntity,
+  onSceneReport,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneGroupRef = useRef<THREE.Group | null>(null);
   const matsRef = useRef<HospitalMaterialSet | null>(null);
+  const onSelectSpaceRef = useRef(onSelectSpace);
+  const onSelectEntityRef = useRef(onSelectEntity);
+  onSelectSpaceRef.current = onSelectSpace;
+  onSelectEntityRef.current = onSelectEntity;
 
-  // Initialize Three.js PBR studio scene once.
+  // Deterministic classification + placement + validation across all floors.
+  const sceneData = useMemo(() => {
+    const allAssets: PlacedAsset[] = [];
+    const placementIssues: SceneValidationIssue[] = [];
+    const classificationsByFloor = new Map<string, ReturnType<typeof classifyFloorSpaces>>();
+
+    for (const bld of facility.buildings) {
+      for (const floor of bld.floors) {
+        const cls = classifyFloorSpaces(floor.spaces);
+        classificationsByFloor.set(floor.id, cls);
+        const res = generateFloorFurniture(floor, cls, assetOverrides);
+        allAssets.push(...res.assets);
+        placementIssues.push(...res.issues);
+      }
+    }
+    const issues = validateFacilityScene(facility, allAssets, placementIssues);
+    return { allAssets, issues, classificationsByFloor };
+  }, [facility, assetOverrides]);
+
+  useEffect(() => {
+    onSceneReport?.({ assets: sceneData.allAssets, issues: sceneData.issues });
+  }, [sceneData, onSceneReport]);
+
+  // Initialize Three.js PBR architectural studio scene (rebuilt only on quality change).
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xf3f6fa);
+    scene.background = new THREE.Color(0xf2f6fa);
 
     const camera = new THREE.PerspectiveCamera(
-      38,
+      36,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.1,
-      500
+      600
     );
-    camera.position.set(34, 29, 20);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const renderer = new THREE.WebGLRenderer({
+      antialias: quality !== "performance",
+      powerPreference: "high-performance",
+    });
+    const maxDpr = quality === "high" ? 2 : quality === "balanced" ? 1.5 : 1;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type =
+      quality === "performance" ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
+    renderer.toneMappingExposure = 1.03;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
 
-    // Studio IBL environment for soft PBR ceramic/glass/metal reflections
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTex;
 
-    const mats = createHospitalMaterials();
+    const mats = createHospitalMaterials(quality);
     matsRef.current = mats;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
-    controls.target.set(12, 1.5, -7);
-    controls.maxPolarAngle = Math.PI / 2 - 0.05;
-    controls.minDistance = 8;
-    controls.maxDistance = 90;
-    controls.update();
+    controls.maxPolarAngle = Math.PI / 2 - 0.04;
+    controls.minDistance = 6;
+    controls.maxDistance = 120;
     controlsRef.current = controls;
 
-    // Three-point daylight architectural cutaway lighting
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xcad9e8, 0.95));
+    // Studio daylight architectural lighting
+    scene.add(new THREE.HemisphereLight(0xfdfeff, 0xc4d4e4, 0.92));
 
-    const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.35);
-    keyLight.position.set(30, 46, 26);
+    const keyLight = new THREE.DirectionalLight(0xfff9f0, 1.38);
+    keyLight.position.set(34, 52, 28);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
-    keyLight.shadow.camera.near = 10;
-    keyLight.shadow.camera.far = 120;
-    keyLight.shadow.camera.left = -36;
-    keyLight.shadow.camera.right = 36;
-    keyLight.shadow.camera.top = 36;
-    keyLight.shadow.camera.bottom = -36;
+    const mapSize = quality === "high" ? 2048 : quality === "balanced" ? 1024 : 512;
+    keyLight.shadow.mapSize.set(mapSize, mapSize);
     keyLight.shadow.bias = -0.0004;
-    keyLight.shadow.normalBias = 0.035;
+    keyLight.shadow.normalBias = 0.032;
     scene.add(keyLight);
+    keyLightRef.current = keyLight;
 
-    const fillLight = new THREE.DirectionalLight(0xd9eaff, 0.55);
-    fillLight.position.set(-28, 26, -24);
+    const fillLight = new THREE.DirectionalLight(0xd9ebff, 0.56);
+    fillLight.position.set(-30, 28, -26);
     scene.add(fillLight);
 
-    // Clean soft shadow-catching diorama floor plane (replaces harsh grid)
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.25);
+    rimLight.position.set(0, 18, -38);
+    scene.add(rimLight);
+
+    // Soft shadow-catching architectural plinth ground
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(140, 140),
+      new THREE.PlaneGeometry(180, 180),
       new THREE.ShadowMaterial({ opacity: 0.14 })
     );
     ground.rotation.x = -Math.PI / 2;
-    ground.position.set(12, -0.26, -7);
+    ground.position.y = -0.28;
     ground.receiveShadow = true;
     scene.add(ground);
 
@@ -209,14 +290,79 @@ export function HospitalViewer25D({
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const handleClick = (ev: MouseEvent) => {
-      if (!onSelectSpace || !sceneGroupRef.current) return;
+      if (!sceneGroupRef.current) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(sceneGroupRef.current.children, true);
-      const spaceHit = hits.find((h) => h.object.userData?.spaceId);
-      onSelectSpace(spaceHit ? String(spaceHit.object.userData.spaceId) : null);
+
+      // Walk up parents to find the richest selectable metadata (asset > opening > wall > space).
+      let foundEntity: SelectableEntity | null = null;
+      for (const hit of hits) {
+        let cur: THREE.Object3D | null = hit.object;
+        while (cur) {
+          const ud = cur.userData;
+          if (ud?.selectKind === "asset") {
+            foundEntity = {
+              kind: "asset",
+              id: ud.entityId,
+              floorId: ud.floorId,
+              assetId: ud.assetId,
+              spaceId: ud.spaceId,
+              name: ud.name,
+              dimensions: ud.dimensions,
+              origin: ud.origin,
+              confidence: ud.confidence,
+            };
+            break;
+          }
+          if (ud?.selectKind === "opening") {
+            foundEntity = {
+              kind: "opening",
+              id: ud.entityId,
+              floorId: ud.floorId,
+              name: ud.name,
+              dimensions: ud.dimensions,
+              meta: ud.meta,
+            };
+            break;
+          }
+          if (ud?.selectKind === "wall") {
+            foundEntity = {
+              kind: "wall",
+              id: ud.entityId,
+              floorId: ud.floorId,
+              name: `Wall ${ud.entityId}`,
+              dimensions: ud.dimensions,
+              meta: ud.meta,
+            };
+            break;
+          }
+          if (ud?.spaceId) {
+            foundEntity = {
+              kind: "space",
+              id: String(ud.spaceId),
+              floorId: String(ud.floorId ?? ""),
+              name: String(ud.spaceName ?? ud.spaceId),
+              dimensions: ud.dimensions,
+              meta: ud.meta,
+            };
+            break;
+          }
+          cur = cur.parent;
+        }
+        if (foundEntity) break;
+      }
+
+      onSelectEntityRef.current?.(foundEntity);
+      onSelectSpaceRef.current?.(
+        foundEntity?.kind === "space"
+          ? foundEntity.id
+          : foundEntity?.kind === "asset"
+            ? foundEntity.spaceId
+            : null
+      );
     };
     renderer.domElement.addEventListener("click", handleClick);
 
@@ -232,6 +378,7 @@ export function HospitalViewer25D({
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener("click", handleClick);
+      disposeGroupResources(group, mats);
       mats.dispose();
       envTex.dispose();
       pmrem.dispose();
@@ -241,77 +388,98 @@ export function HospitalViewer25D({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [onSelectSpace]);
+  }, [quality]);
 
-  // Toggle smooth 2.5D turnaround (auto-orbit).
   useEffect(() => {
     const ctrl = controlsRef.current;
     if (!ctrl) return;
     ctrl.autoRotate = autoRotate && viewMode === "isometric";
-    ctrl.autoRotateSpeed = 1.2;
+    ctrl.autoRotateSpeed = 1.1;
   }, [autoRotate, viewMode]);
 
-  // Update camera mode when switching between isometric / top-down / reset view.
+  // Fit camera & directional shadow frustum to facility bounds.
   useEffect(() => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
+    const keyLight = keyLightRef.current;
     if (!cam || !ctrl) return;
 
-    const activeFloor = facility.buildings[0]?.floors.find((f) => f.id === activeFloorId);
-    const centerElev = activeFloor ? activeFloor.elevation_m : 1.5;
+    const { cx, cy, span } = computeFacilityCenter(facility);
+    const allFloors = facility.buildings.flatMap((b) => b.floors);
+    const activeFloor = allFloors.find((f) => f.id === activeFloorId);
+    const baseElev = activeFloor
+      ? activeFloor.elevation_m
+      : (allFloors.reduce((acc, f) => acc + f.elevation_m, 0) / Math.max(1, allFloors.length)) +
+        (presentationMode === "exploded" ? explodeFactor * 2.5 : 0);
+
+    const [tx, ty, tz] = facilityToThree(cx, cy, baseElev);
+
+    if (keyLight) {
+      const s = span * 0.95;
+      keyLight.shadow.camera.left = -s;
+      keyLight.shadow.camera.right = s;
+      keyLight.shadow.camera.top = s;
+      keyLight.shadow.camera.bottom = -s;
+      keyLight.shadow.camera.near = 5;
+      keyLight.shadow.camera.far = Math.max(140, span * 4.5);
+      keyLight.shadow.camera.updateProjectionMatrix();
+      keyLight.position.set(tx + span * 1.1, ty + span * 1.75, tz + span * 0.95);
+      keyLight.target.position.set(tx, ty, tz);
+      keyLight.target.updateMatrixWorld();
+    }
 
     if (viewMode === "topdown") {
-      ctrl.target.set(12, centerElev, -7);
-      cam.position.set(12, centerElev + 36, -6.99);
+      ctrl.target.set(tx, ty, tz);
+      cam.position.set(tx, ty + span * 1.45, tz + 0.01);
     } else {
-      ctrl.target.set(12, centerElev, -7);
-      cam.position.set(34, centerElev + 26, 20);
+      ctrl.target.set(tx, ty, tz);
+      cam.position.set(tx + span * 0.92, ty + span * 0.88, tz + span * 1.05);
     }
     ctrl.update();
-  }, [viewMode, activeFloorId, facility, resetSignal]);
+  }, [viewMode, activeFloorId, facility, resetSignal, presentationMode, explodeFactor]);
 
-  // Rebuild procedural PBR 2.5D geometry whenever canonical facility/route/selection changes.
+  // Rebuild architectural 2.5D scene.
   useEffect(() => {
     const group = sceneGroupRef.current;
     const mats = matsRef.current;
     if (!group || !mats) return;
 
+    disposeGroupResources(group, mats);
     while (group.children.length > 0) {
-      const child = group.children.pop()!;
-      group.remove(child);
+      group.remove(group.children[0]!);
     }
 
     const depts = new Map(facility.departments.map((d) => [d.id, d.color_hex]));
     const floors = facility.buildings.flatMap((b) => b.floors);
     const visibleFloors =
-      activeFloorId === "all" ? floors : floors.filter((f) => f.id === activeFloorId);
+      presentationMode === "single_floor" && activeFloorId !== "all"
+        ? floors.filter((f) => f.id === activeFloorId)
+        : activeFloorId === "all"
+          ? floors
+          : floors.filter((f) => f.id === activeFloorId);
 
-    for (const floor of visibleFloors) {
-      const elev = floor.elevation_m;
-      const w = Math.max(4, floor.bounds_m.max_x - floor.bounds_m.min_x);
-      const h = Math.max(4, floor.bounds_m.max_y - floor.bounds_m.min_y);
-      const cx = (floor.bounds_m.min_x + floor.bounds_m.max_x) / 2;
-      const cy = (floor.bounds_m.min_y + floor.bounds_m.max_y) / 2;
+    const floorElevOffset = new Map<string, number>();
+    const explodeStep = presentationMode === "exploded" ? Math.max(0, explodeFactor) * 5.2 : 0;
 
-      // Grounded architectural slab with soft bevelled plinth look
-      const [sx, sy, sz] = facilityToThree(cx, cy, elev - 0.14);
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.9, 0.28, h + 0.9), mats.floorSlab);
-      slab.position.set(sx, sy, sz);
-      slab.receiveShadow = true;
-      slab.castShadow = true;
-      group.add(slab);
+    visibleFloors.forEach((floor, idx) => {
+      // Presentation-only vertical separation — never mutates canonical elevations.
+      const elev = floor.elevation_m + idx * explodeStep;
+      floorElevOffset.set(floor.id, elev);
 
-      // Spaces with textured PBR terrazzo / ceramic tile finishes
+      // 1. Polygon-derived architectural floor slab (preserves holes & irregular perimeters)
+      group.add(buildFloorSlabsGroup(floor, elev, mats));
+
+      // 2. Spaces with PBR ceramic/terrazzo/vinyl finishes & courtyard holes
+      const clsMap = sceneData.classificationsByFloor.get(floor.id);
       for (const space of floor.spaces) {
-        const ring = space.polygon[0];
-        if (!ring || ring.length < 3) continue;
-        const shape = new THREE.Shape();
-        ring.forEach(([px, py], i) => {
-          if (i === 0) shape.moveTo(px, py);
-          else shape.lineTo(px, py);
-        });
-        const isSelected = space.id === selectedSpaceId;
-        const isShaft = space.type === "elevator_shaft" || space.type === "stairwell";
+        const shape = buildSpaceShape(space);
+        if (!shape) continue;
+
+        const isSelected =
+          space.id === selectedSpaceId ||
+          (selectedEntity?.kind === "space" && selectedEntity.id === space.id);
+        const isElev = space.type === "elevator_shaft";
+        const isStair = space.type === "stairwell";
         const deptHex = space.department_id ? depts.get(space.department_id) : undefined;
         const tintColor = isSelected
           ? 0x28b5a8
@@ -319,26 +487,21 @@ export function HospitalViewer25D({
             ? new THREE.Color(deptHex).lerp(new THREE.Color(0xf6f9fc), 0.78).getHex()
             : SPACE_TINTS[space.type] ?? 0xf2f6fa;
 
-        const geom = new THREE.ExtrudeGeometry(shape, {
-          depth: isShaft ? 2.6 : 0.14,
-          bevelEnabled: !isShaft,
-          bevelThickness: 0.02,
-          bevelSize: 0.02,
-          bevelSegments: 2,
+        const floorGeom = new THREE.ExtrudeGeometry(shape, {
+          depth: 0.08,
+          bevelEnabled: false,
         });
-        geom.rotateX(-Math.PI / 2);
+        floorGeom.rotateX(-Math.PI / 2);
 
         let mat: THREE.Material;
-        if (isShaft) {
-          mat = mats.shaftGlass;
-        } else if (isSelected) {
-          mat = new THREE.MeshStandardMaterial({
-            color: tintColor,
-            roughness: 0.35,
-            metalness: 0.08,
-          });
+        if (isSelected) {
+          mat = mats.selectHighlight;
         } else if (space.type === "corridor" || space.type === "lobby") {
           const cloned = mats.corridorFloor.clone();
+          cloned.color.setHex(tintColor);
+          mat = cloned;
+        } else if (space.type === "service" || space.type === "restricted") {
+          const cloned = mats.concreteFloor.clone();
           cloned.color.setHex(tintColor);
           mat = cloned;
         } else {
@@ -347,192 +510,230 @@ export function HospitalViewer25D({
           mat = cloned;
         }
 
-        const mesh = new THREE.Mesh(geom, mat);
-        mesh.position.y = elev + 0.01;
+        const mesh = new THREE.Mesh(floorGeom, mat);
+        mesh.position.y = elev + 0.005;
         mesh.receiveShadow = true;
-        mesh.castShadow = isShaft;
-        mesh.userData = { spaceId: space.id };
+        const cls = clsMap?.get(space.id);
+        mesh.userData = {
+          spaceId: space.id,
+          floorId: floor.id,
+          spaceName: space.name,
+          meta: cls
+            ? `${cls.category.replace(/_/g, " ")} (${Math.round(cls.confidence * 100)}%)`
+            : space.type,
+        };
         group.add(mesh);
 
-        // Subtle architectural diorama interior props (non-blocking visual realism)
-        const sb = spaceBounds(ring);
-        if (!isShaft && sb.w >= 3.2 && sb.h >= 3.0) {
-          const [px, py, pz] = facilityToThree(sb.cx, sb.cy, elev + 0.15);
-          if (space.type === "room" && sb.w >= 3.4 && sb.h >= 3.4) {
-            const bed = buildHospitalBed(mats);
-            bed.position.set(px - Math.min(0.6, sb.w * 0.15), py, pz);
-            group.add(bed);
-            const plant = buildPottedPlant(mats);
-            const [plx, ply, plz] = facilityToThree(sb.maxX - 0.8, sb.maxY - 0.8, elev + 0.15);
-            plant.position.set(plx, ply, plz);
-            group.add(plant);
-          } else if (space.type === "lobby" || space.type === "waiting") {
-            const bench = buildWaitingBench(mats);
-            bench.position.set(px, py, pz - Math.min(0.8, sb.h * 0.18));
-            group.add(bench);
-            if (sb.w >= 5.0) {
-              const desk = buildReceptionDesk(mats);
-              desk.position.set(px, py, pz + Math.min(1.0, sb.h * 0.22));
-              group.add(desk);
-            }
+        // Actual vertical circulation structures
+        if (isStair) {
+          const stair = buildStaircaseInSpace(space, elev + 0.08, floor.floor_to_floor_height_m, mats);
+          if (stair) group.add(stair);
+        } else if (isElev) {
+          const shaft = buildElevatorShaftInSpace(
+            space,
+            elev + 0.08,
+            Math.min(2.7, floor.floor_to_floor_height_m - 0.1),
+            mats
+          );
+          if (shaft) group.add(shaft);
+        }
+
+        if (layers.labels) {
+          const [lx, ly, lz] = facilityToThree(
+            space.label_point[0],
+            space.label_point[1],
+            elev + (isElev || isStair ? 3.1 : 1.45)
+          );
+          const label = makeLabelSprite(space.name);
+          label.position.set(lx, ly, lz);
+          group.add(label);
+        }
+      }
+
+      // 3. Architectural walls with physically carved openings & exterior windows
+      if (layers.walls) {
+        const wallHeight =
+          visibleFloors.length > 1 && presentationMode === "cutaway_multi" ? 2.25 : 2.75;
+        group.add(buildFloorWallsGroup(floor, elev + 0.08, wallHeight, layers.windows, mats));
+      }
+
+      // 4. Doors / Openings inside carved wall gaps
+      if (layers.openings) {
+        for (const opn of floor.openings) {
+          const [dx, dy, dz] = facilityToThree(opn.center[0], opn.center[1], elev + 0.08);
+          const doorGroup = new THREE.Group();
+          doorGroup.position.set(dx, dy, dz);
+          doorGroup.rotation.y = ((90 - opn.angle_deg) * Math.PI) / 180;
+          doorGroup.userData = {
+            selectKind: "opening",
+            entityId: opn.id,
+            floorId: floor.id,
+            name: `${opn.kind.replace(/_/g, " ")} (${opn.id})`,
+            dimensions: `${opn.width_m.toFixed(2)} m wide × 2.10 m high`,
+            meta: opn.accessibility.wheelchair_accessible ? "Wheelchair accessible" : "Standard opening",
+          };
+
+          const leaf = new THREE.Mesh(
+            new THREE.BoxGeometry(opn.width_m * 0.92, 2.04, 0.08),
+            opn.accessibility.wheelchair_accessible ? mats.doorLeafAccessible : mats.doorLeafStandard
+          );
+          leaf.position.set(0, 1.02, 0);
+          leaf.castShadow = true;
+          doorGroup.add(leaf);
+
+          const header = new THREE.Mesh(
+            new THREE.BoxGeometry(opn.width_m + 0.14, 0.1, 0.22),
+            mats.doorFrame
+          );
+          header.position.y = 2.09;
+          doorGroup.add(header);
+
+          for (const side of [-1, 1]) {
+            const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.1, 0.22), mats.doorFrame);
+            jamb.position.set((side * (opn.width_m + 0.06)) / 2, 1.05, 0);
+            doorGroup.add(jamb);
+          }
+          group.add(doorGroup);
+        }
+      }
+
+      // 5. Room-aware procedural furniture & medical equipment
+      if (layers.furniture) {
+        const floorAssets = sceneData.allAssets.filter((a) => a.floorId === floor.id);
+        for (const ast of floorAssets) {
+          const [ax, ay, az] = facilityToThree(ast.x, ast.y, elev + 0.085 + ast.zOffsetM);
+          const assetGroup = buildFurnitureAsset(ast.assetId, mats);
+          assetGroup.position.set(ax, ay, az);
+          assetGroup.rotation.y = ast.rotationRad;
+          assetGroup.userData = {
+            selectKind: "asset",
+            entityId: ast.id,
+            floorId: ast.floorId,
+            assetId: ast.assetId,
+            spaceId: ast.spaceId,
+            name: ast.label,
+            dimensions: `${ast.widthM.toFixed(2)} × ${ast.depthM.toFixed(2)} × ${ast.heightM.toFixed(2)} m`,
+            origin: ast.origin,
+            confidence: ast.confidence,
+          };
+          group.add(assetGroup);
+
+          if (selectedEntity?.kind === "asset" && selectedEntity.id === ast.id) {
+            const ring = new THREE.Mesh(
+              new THREE.RingGeometry(
+                Math.max(ast.widthM, ast.depthM) * 0.56,
+                Math.max(ast.widthM, ast.depthM) * 0.65,
+                28
+              ),
+              mats.selectHighlight
+            );
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.set(ax, elev + 0.1, az);
+            group.add(ring);
           }
         }
-
-        // Destination pill label sprite
-        const [lx, ly, lz] = facilityToThree(
-          space.label_point[0],
-          space.label_point[1],
-          elev + (isShaft ? 3.25 : 1.35)
-        );
-        const label = makeLabelSprite(space.name);
-        label.position.set(lx, ly, lz);
-        group.add(label);
       }
 
-      // Architectural plaster walls + clinical teal wainscot + baseboard + top cutaway cap
-      const wallHeight = activeFloorId === "all" ? 2.15 : 2.75;
-      for (const wall of floor.walls) {
-        for (let i = 0; i < wall.centerline.length - 1; i++) {
-          const [x1, y1] = wall.centerline[i];
-          const [x2, y2] = wall.centerline[i + 1];
-          const len = Math.hypot(x2 - x1, y2 - y1);
-          if (len < 0.05) continue;
-          const midX = (x1 + x2) / 2;
-          const midY = (y1 + y2) / 2;
-          const angle = Math.atan2(y2 - y1, x2 - x1);
-
-          const wallGroup = new THREE.Group();
-          const [wx, wy, wz] = facilityToThree(midX, midY, elev);
-          wallGroup.position.set(wx, wy, wz);
-          wallGroup.rotation.y = angle;
-
-          const body = new THREE.Mesh(
-            new THREE.BoxGeometry(len, wallHeight, wall.thickness_m),
-            wall.is_exterior ? mats.exteriorWall : mats.interiorWall
+      // 6. Subtle navigation nodes overlay
+      if (layers.navOverlay) {
+        for (const n of navGraph.nodes) {
+          if (n.floor_id !== floor.id) continue;
+          const [nx, ny, nz] = facilityToThree(n.x, n.y, elev + 0.22);
+          const dot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.12, 10, 10),
+            new THREE.MeshStandardMaterial({
+              color: n.kind === "entrance" ? 0x28b5a8 : 0x7b90a8,
+              roughness: 0.35,
+              metalness: 0.15,
+            })
           );
-          body.position.y = wallHeight / 2;
-          body.castShadow = true;
-          body.receiveShadow = true;
-          wallGroup.add(body);
-
-          // Clinical blue-teal wainscot dado band along lower wall
-          const wainscot = new THREE.Mesh(
-            new THREE.BoxGeometry(len + 0.01, 0.85, wall.thickness_m + 0.018),
-            mats.wainscot
-          );
-          wainscot.position.y = 0.56;
-          wainscot.receiveShadow = true;
-          wallGroup.add(wainscot);
-
-          // Grounded baseboard trim
-          const baseboard = new THREE.Mesh(
-            new THREE.BoxGeometry(len + 0.02, 0.14, wall.thickness_m + 0.03),
-            mats.baseboard
-          );
-          baseboard.position.y = 0.07;
-          wallGroup.add(baseboard);
-
-          // Crisp cutaway architectural cap on top of walls
-          const cap = new THREE.Mesh(
-            new THREE.BoxGeometry(len + 0.02, 0.09, wall.thickness_m + 0.025),
-            mats.wallCap
-          );
-          cap.position.y = wallHeight + 0.045;
-          cap.receiveShadow = true;
-          wallGroup.add(cap);
-
-          group.add(wallGroup);
+          dot.position.set(nx, ny, nz);
+          group.add(dot);
         }
       }
+    });
 
-      // Openings / Doors with brushed aluminum frames & translucent frosted glass leaf
-      for (const opn of floor.openings) {
-        const [dx, dy, dz] = facilityToThree(opn.center[0], opn.center[1], elev);
-        const doorGroup = new THREE.Group();
-        doorGroup.position.set(dx, dy, dz);
-        doorGroup.rotation.y = ((90 - opn.angle_deg) * Math.PI) / 180;
-
-        const leaf = new THREE.Mesh(
-          new THREE.BoxGeometry(opn.width_m, 2.08, 0.12),
-          opn.accessibility.wheelchair_accessible ? mats.doorLeafAccessible : mats.doorLeafStandard
-        );
-        leaf.position.y = 1.04;
-        leaf.castShadow = true;
-        doorGroup.add(leaf);
-
-        const header = new THREE.Mesh(
-          new THREE.BoxGeometry(opn.width_m + 0.16, 0.12, 0.24),
-          mats.doorFrame
-        );
-        header.position.y = 2.12;
-        doorGroup.add(header);
-
-        for (const side of [-1, 1]) {
-          const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.12, 0.24), mats.doorFrame);
-          jamb.position.set((side * (opn.width_m + 0.08)) / 2, 1.06, 0);
-          doorGroup.add(jamb);
+    // Exploded vertical connector guide lines
+    if (presentationMode === "exploded" && visibleFloors.length > 1) {
+      for (const vc of facility.vertical_connectors) {
+        if (vc.stops.length < 2) continue;
+        const pts: THREE.Vector3[] = [];
+        for (const stop of vc.stops) {
+          const elev = floorElevOffset.get(stop.floor_id);
+          const node = navGraph.nodes.find((n) => n.id === stop.nav_node_id);
+          if (elev === undefined || !node) continue;
+          const [vx, vy, vz] = facilityToThree(node.x, node.y, elev + 0.3);
+          pts.push(new THREE.Vector3(vx, vy, vz));
         }
-
-        group.add(doorGroup);
-      }
-
-      // Subtle navigation nodes on visible floors
-      for (const n of navGraph.nodes) {
-        if (n.floor_id !== floor.id) continue;
-        const [nx, ny, nz] = facilityToThree(n.x, n.y, elev + 0.24);
-        const dot = new THREE.Mesh(
-          new THREE.SphereGeometry(0.14, 14, 14),
-          new THREE.MeshStandardMaterial({
-            color: n.kind === "entrance" ? 0x28b5a8 : 0x7a8fa6,
-            roughness: 0.35,
-            metalness: 0.2,
-          })
-        );
-        dot.position.set(nx, ny, nz);
-        group.add(dot);
+        if (pts.length >= 2) {
+          const lineGeom = new THREE.BufferGeometry().setFromPoints(pts);
+          const line = new THREE.Line(
+            lineGeom,
+            new THREE.LineDashedMaterial({
+              color: vc.wheelchair_accessible ? 0x28b5a8 : 0xf3981a,
+              dashSize: 0.45,
+              gapSize: 0.25,
+            })
+          );
+          line.computeLineDistances();
+          group.add(line);
+        }
       }
     }
 
-    // Active A* navigation path ribbon across floors (clinical Mint-Teal glow tube)
-    if (route && route.found && route.nodes.length >= 2) {
+    // Active A* navigation path ribbon across floors
+    if (layers.navOverlay && route && route.found && route.nodes.length >= 2) {
       const points = route.nodes.map((n) => {
-        const [px, py, pz] = facilityToThree(n.x, n.y, n.z_m + 0.48);
+        const elev = floorElevOffset.get(n.floor_id) ?? n.z_m;
+        const [px, py, pz] = facilityToThree(n.x, n.y, elev + 0.52);
         return new THREE.Vector3(px, py, pz);
       });
       const curve = new THREE.CatmullRomCurve3(points, false, "catmullrom", 0.08);
       const tube = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, Math.max(28, points.length * 12), 0.2, 12, false),
+        new THREE.TubeGeometry(curve, Math.max(28, points.length * 12), 0.19, 10, false),
         new THREE.MeshStandardMaterial({
           color: 0x28b5a8,
           emissive: 0x168077,
           emissiveIntensity: 0.35,
           roughness: 0.25,
-          metalness: 0.15,
+          metalness: 0.12,
         })
       );
       group.add(tube);
 
       const startMarker = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.42, 0.46, 0.22, 24),
+        new THREE.CylinderGeometry(0.4, 0.44, 0.2, 20),
         new THREE.MeshStandardMaterial({ color: 0xf3981a, roughness: 0.3 })
       );
       startMarker.position.copy(points[0]);
       group.add(startMarker);
 
       const endMarker = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.42, 0.46, 0.22, 24),
+        new THREE.CylinderGeometry(0.4, 0.44, 0.2, 20),
         new THREE.MeshStandardMaterial({ color: 0x28b5a8, roughness: 0.3 })
       );
       endMarker.position.copy(points[points.length - 1]);
       group.add(endMarker);
     }
-  }, [facility, navGraph, activeFloorId, route, selectedSpaceId]);
+  }, [
+    facility,
+    navGraph,
+    activeFloorId,
+    presentationMode,
+    explodeFactor,
+    layers,
+    route,
+    selectedSpaceId,
+    selectedEntity,
+    sceneData,
+    quality,
+  ]);
 
   return (
     <div
       ref={containerRef}
-      style={{ width: "100%", height: "100%", minHeight: 480, borderRadius: 24, overflow: "hidden" }}
-      aria-label="Interactive PBR 2.5D hospital cutaway viewer"
+      style={{ width: "100%", height: "100%", minHeight: 500, borderRadius: 24, overflow: "hidden" }}
+      aria-label="Interactive PBR 2.5D hospital model studio"
     />
   );
 }
