@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import { trueHeadingToFacility, type GeoReference } from "../../../../contracts/ts/index.ts";
 import type { ComputedRoute } from "../lib/router.ts";
-import { buildCameraGuidanceStep } from "../lib/pipelines/cameraGuidance.ts";
+import { bearingToCardinal, buildCameraGuidanceStep } from "../lib/pipelines/cameraGuidance.ts";
 import { PdrStepDetector } from "../lib/pipelines/pdrTracker.ts";
 import {
   analyzeVideoElementFrame,
@@ -96,6 +96,7 @@ export function CameraNavOverlay({
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasAbsoluteRef = useRef(false);
   const pdrRef = useRef<PdrStepDetector>(new PdrStepDetector({ strideM: 0.72 }));
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -207,7 +208,7 @@ export function CameraNavOverlay({
       }
     };
 
-    const onOrient = (ev: DeviceOrientationEvent) => {
+    const handleOrient = (ev: DeviceOrientationEvent, isAbsolute: boolean) => {
       const rawWebkit = (ev as DeviceOrientationEvent & { webkitCompassHeading?: number })
         .webkitCompassHeading;
       const trueHeading =
@@ -217,9 +218,14 @@ export function CameraNavOverlay({
             ? (360 - ev.alpha) % 360
             : null;
       if (trueHeading === null) return;
+      // Prefer true-North absolute orientation on Android Chrome; only fall back if no absolute stream.
+      if (!isAbsolute && hasAbsoluteRef.current) return;
+      if (isAbsolute) hasAbsoluteRef.current = true;
       setDeviceHeadingDeg(Math.round(trueHeadingToFacility(trueHeading, trueNorthOffsetDeg)));
       setSensorLive(true);
     };
+    const onOrientAbs = (ev: Event) => handleOrient(ev as DeviceOrientationEvent, true);
+    const onOrientRel = (ev: DeviceOrientationEvent) => handleOrient(ev, false);
 
     const onMotion = (ev: DeviceMotionEvent) => {
       const acc = ev.accelerationIncludingGravity ?? ev.acceleration;
@@ -274,12 +280,14 @@ export function CameraNavOverlay({
     }
 
     void bootCamera();
-    window.addEventListener("deviceorientation", onOrient);
+    window.addEventListener("deviceorientationabsolute", onOrientAbs);
+    window.addEventListener("deviceorientation", onOrientRel);
     window.addEventListener("devicemotion", onMotion);
 
     return () => {
       cancelled = true;
-      window.removeEventListener("deviceorientation", onOrient);
+      window.removeEventListener("deviceorientationabsolute", onOrientAbs);
+      window.removeEventListener("deviceorientation", onOrientRel);
       window.removeEventListener("devicemotion", onMotion);
       if (watchId !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchId);
@@ -686,7 +694,7 @@ export function CameraNavOverlay({
             {!isArrived && (
               <div
                 style={{
-                  fontSize: 22,
+                  fontSize: 21,
                   fontWeight: 800,
                   color: "var(--success)",
                   marginTop: 4,
@@ -694,6 +702,14 @@ export function CameraNavOverlay({
                 }}
               >
                 {remainingM.toFixed(1)} m
+                {!guidance.isFloorChange && (() => {
+                  const trueTarget = ((guidance.targetBearingDeg + trueNorthOffsetDeg) % 360 + 360) % 360;
+                  return (
+                    <span style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-subtle)", marginLeft: 8 }}>
+                      · Head {bearingToCardinal(trueTarget)} ({Math.round(trueTarget)}°)
+                    </span>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -828,7 +844,11 @@ export function CameraNavOverlay({
                 {deviceHeadingDeg}° · Target {guidance.targetBearingDeg}°
               </span>
               <span style={{ color: "var(--text-subtle)", fontSize: 10.5 }}>
-                {northOffsetVerified ? `North +${trueNorthOffsetDeg}° verified` : "Relative compass"}
+                {sensorLive
+                  ? northOffsetVerified
+                    ? `Compass live · North +${trueNorthOffsetDeg}°`
+                    : "Compass live (relative)"
+                  : "Preview heading · turn phone for live compass"}
               </span>
             </div>
           </div>

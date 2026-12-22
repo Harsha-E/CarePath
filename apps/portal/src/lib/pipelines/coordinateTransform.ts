@@ -319,3 +319,63 @@ export function gpsToFacilityMeters(
     distanceFromOriginM: round3(Math.hypot(eastM, northM)),
   };
 }
+
+export interface GpsControlPoint {
+  lat: number;
+  lng: number;
+  localX: number;
+  localY: number;
+}
+
+export interface TwoPointGpsCalibration {
+  originLat: number;
+  originLng: number;
+  trueNorthOffsetDeg: number;
+  scaleFactor: number;
+  realDistM: number;
+  modelDistM: number;
+  realBearingDeg: number;
+  modelLocalBearingDeg: number;
+}
+
+/**
+ * Computes exact building origin (local 0,0), true-north offset (CW from True North to +Y),
+ * and uniform metric scale factor from two surveyed GPS control points.
+ */
+export function computeTwoPointGpsCalibration(
+  a: GpsControlPoint,
+  b: GpsControlPoint
+): TwoPointGpsCalibration {
+  const metersPerDegLng =
+    111_320.0 * Math.max(0.01, Math.cos((a.lat * Math.PI) / 180));
+  const dEast = (b.lng - a.lng) * metersPerDegLng;
+  const dNorth = (b.lat - a.lat) * METERS_PER_DEG_LAT;
+  const realDistM = Math.hypot(dEast, dNorth);
+  const realBearingDeg = ((Math.atan2(dEast, dNorth) * 180) / Math.PI + 360) % 360;
+
+  const dx = b.localX - a.localX;
+  const dy = b.localY - a.localY;
+  const modelDistM = Math.hypot(dx, dy);
+  const modelLocalBearingDeg = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+
+  const trueNorthOffsetDeg = (realBearingDeg - modelLocalBearingDeg + 360) % 360;
+  const scaleFactor = modelDistM > 1e-6 ? realDistM / modelDistM : 1;
+
+  // Back-project local (0, 0) from control point A using calibrated rotation
+  const theta = (trueNorthOffsetDeg * Math.PI) / 180;
+  const aEast = a.localX * Math.cos(theta) + a.localY * Math.sin(theta);
+  const aNorth = -a.localX * Math.sin(theta) + a.localY * Math.cos(theta);
+  const originLat = a.lat - aNorth / METERS_PER_DEG_LAT;
+  const originLng = a.lng - aEast / metersPerDegLng;
+
+  return {
+    originLat: Number(originLat.toFixed(7)),
+    originLng: Number(originLng.toFixed(7)),
+    trueNorthOffsetDeg: Number(trueNorthOffsetDeg.toFixed(1)),
+    scaleFactor: Number(scaleFactor.toFixed(3)),
+    realDistM: Number(realDistM.toFixed(2)),
+    modelDistM: Number(modelDistM.toFixed(2)),
+    realBearingDeg: Number(realBearingDeg.toFixed(1)),
+    modelLocalBearingDeg: Number(modelLocalBearingDeg.toFixed(1)),
+  };
+}

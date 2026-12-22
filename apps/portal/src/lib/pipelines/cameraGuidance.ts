@@ -50,6 +50,12 @@ export function classifyTurnLabel(relativeArrowDeg: number): string {
   return "Turn Around";
 }
 
+const CARDINALS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
+export function bearingToCardinal(deg: number): string {
+  const norm = ((deg % 360) + 360) % 360;
+  return CARDINALS[Math.round(norm / 45) % 8]!;
+}
+
 export function buildCameraGuidanceStep(
   route: ComputedRoute | null,
   stepIndex: number,
