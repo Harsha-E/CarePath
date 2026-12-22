@@ -277,3 +277,44 @@ body {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.text-input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.diag-plane-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diag-plane-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--warn);
+}
+
+.diag-plane-svg {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: block;
+}

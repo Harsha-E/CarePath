@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSensorController } from "./hooks/useSensorController.ts";
 import { DiagnosticsScreen } from "./screens/DiagnosticsScreen.tsx";
 import { InitScreen } from "./screens/InitScreen.tsx";
+import { LiveTrackingScreen } from "./screens/LiveTrackingScreen.tsx";
 
 type TabId = "init" | "live" | "qr" | "diagnostics";
 
@@ -11,6 +12,7 @@ export function App() {
     diagnostics,
     steps,
     heading,
+    positioning,
     lifecycleState,
     requestPermissions,
     startSensors,
@@ -23,6 +25,8 @@ export function App() {
     resetHeading,
     alignWalkingHeading,
     clearReorientationFlag,
+    initializeManualPin,
+    resetPositioning,
   } = useSensorController();
 
   return (
@@ -31,7 +35,7 @@ export function App() {
         <div>
           <h1 className="app-title">CarePath Mobile Positioning</h1>
           <p className="app-subtitle">
-            Phase 3 · Heading Estimation &amp; Magnetic Reliability
+            Phase 4 · Sensor Fusion &amp; 2D PDR Positioning
           </p>
         </div>
         <span className="badge">Contract v1.0.0</span>
@@ -44,8 +48,8 @@ export function App() {
         </div>
       ) : (
         <div className="banner">
-          Phase 3 active: sensors, steps &amp; heading reliability. 2D PDR
-          engine (Phase 4) and QR relocalization (Phase 5) are next.
+          Phase 4 active: sensors, steps, heading, sensor fusion, 2D PDR &amp;
+          drift monitoring. QR relocalization arrives in Phase 5.
         </div>
       )}
 
@@ -57,6 +61,17 @@ export function App() {
             onRequestPermissions={requestPermissions}
             onStartSensors={startSensors}
             onStopSensors={stopSensors}
+          />
+        ) : null}
+
+        {activeTab === "live" ? (
+          <LiveTrackingScreen
+            diagnostics={diagnostics}
+            positioning={positioning}
+            onStartSensors={startSensors}
+            onStopSensors={stopSensors}
+            onInitializeManualPin={initializeManualPin}
+            onResetPositioning={resetPositioning}
           />
         ) : null}
 
@@ -74,24 +89,6 @@ export function App() {
             onAlignWalkingHeading={alignWalkingHeading}
             onClearReorientationFlag={clearReorientationFlag}
           />
-        ) : null}
-
-        {activeTab === "live" ? (
-          <section className="card">
-            <div className="card-header">
-              <h2 className="card-title">Live Positioning</h2>
-              <span className="badge warn">Phase 4</span>
-            </div>
-            <p className="muted">
-              Steps ({steps.stepCount}, {steps.walkingState}) and heading (
-              {heading.walkingHeadingDeg !== null
-                ? `${heading.walkingHeadingDeg.toFixed(1)}° ${heading.headingReference}`
-                : "uninitialized"}
-              ) are active in Diagnostics. Sensor fusion, 2D X/Y coordinates,
-              and drift monitoring arrive in Phase 4. No simulated coordinates
-              are displayed.
-            </p>
-          </section>
         ) : null}
 
         {activeTab === "qr" ? (

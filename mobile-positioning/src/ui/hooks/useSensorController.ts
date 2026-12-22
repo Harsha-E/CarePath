@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HeadingPipeline } from "../../pdr/HeadingPipeline.ts";
+import { PositioningPipeline } from "../../pdr/PositioningPipeline.ts";
 import { StepPipeline } from "../../pdr/StepPipeline.ts";
 import { SensorManager } from "../../sensors/SensorManager.ts";
 import type {
@@ -7,6 +8,10 @@ import type {
   HeadingSnapshot,
 } from "../../types/heading.ts";
 import type { PositioningLifecycleState } from "../../types/lifecycle.ts";
+import type {
+  PoseInitParams,
+  PositioningPipelineSnapshot,
+} from "../../types/pdr.ts";
 import type { SensorDiagnosticsSnapshot } from "../../types/sensors.ts";
 import type {
   StepCalibrationResult,
@@ -17,6 +22,7 @@ export interface SensorControllerState {
   diagnostics: SensorDiagnosticsSnapshot;
   steps: StepPipelineSnapshot;
   heading: HeadingSnapshot;
+  positioning: PositioningPipelineSnapshot;
   lifecycleState: PositioningLifecycleState;
   requestPermissions: () => Promise<void>;
   startSensors: () => void;
@@ -29,10 +35,13 @@ export interface SensorControllerState {
   resetHeading: () => void;
   alignWalkingHeading: (headingDeg: number, reference: HeadingReference) => void;
   clearReorientationFlag: () => void;
+  initializeManualPin: (params: PoseInitParams) => void;
+  resetPositioning: () => void;
 }
 
-function derivePhase3Lifecycle(
-  diag: SensorDiagnosticsSnapshot
+function deriveOverallLifecycle(
+  diag: SensorDiagnosticsSnapshot,
+  pos: PositioningPipelineSnapshot
 ): PositioningLifecycleState {
   if (!diag.capabilities.isSecureContext) {
     return "SENSOR_UNAVAILABLE";
@@ -55,8 +64,10 @@ function derivePhase3Lifecycle(
   ) {
     return "WAITING_FOR_PERMISSION";
   }
+  if (pos.diagnostics.isInitialized) {
+    return pos.diagnostics.lifecycleState;
+  }
   if (diag.isRunning) {
-    // Phase 3 has sensors, steps, and heading only — no 2D PDR or QR fix yet.
     return "WAITING_FOR_QR";
   }
   return "UNINITIALIZED";
@@ -66,6 +77,7 @@ export function useSensorController(): SensorControllerState {
   const managerRef = useRef<SensorManager | null>(null);
   const stepPipelineRef = useRef<StepPipeline | null>(null);
   const headingPipelineRef = useRef<HeadingPipeline | null>(null);
+  const positioningPipelineRef = useRef<PositioningPipeline | null>(null);
 
   if (!managerRef.current) {
     managerRef.current = new SensorManager();
@@ -74,9 +86,10 @@ export function useSensorController(): SensorControllerState {
     stepPipelineRef.current = new StepPipeline();
   }
   if (!headingPipelineRef.current) {
-    // Default unverified building calibration -> honest "relative" mode until
-    // a verified facility bundle is loaded (Phase 5/6).
     headingPipelineRef.current = new HeadingPipeline();
+  }
+  if (!positioningPipelineRef.current) {
+    positioningPipelineRef.current = new PositioningPipeline();
   }
 
   const [diagnostics, setDiagnostics] = useState<SensorDiagnosticsSnapshot>(() =>
@@ -88,20 +101,43 @@ export function useSensorController(): SensorControllerState {
   const [heading, setHeading] = useState<HeadingSnapshot>(() =>
     headingPipelineRef.current!.getSnapshot()
   );
+  const [positioning, setPositioning] = useState<PositioningPipelineSnapshot>(
+    () => positioningPipelineRef.current!.getSnapshot()
+  );
 
   useEffect(() => {
     const manager = managerRef.current!;
     const stepPipeline = stepPipelineRef.current!;
     const headingPipeline = headingPipelineRef.current!;
+    const positioningPipeline = positioningPipelineRef.current!;
 
+    const unsubPositioning = positioningPipeline.subscribe({
+      onSnapshot: (snapshot) => setPositioning(snapshot),
+    });
     const unsubSteps = stepPipeline.subscribe({
+      onStep: (step, length) => {
+        positioningPipeline.processStep(
+          step,
+          length,
+          headingPipeline.getSnapshot(),
+          manager.getDiagnostics().health
+        );
+      },
       onSnapshot: (snapshot) => {
         headingPipeline.setWalkingState(snapshot.walkingState);
         setSteps(snapshot);
       },
     });
     const unsubHeading = headingPipeline.subscribe({
-      onSnapshot: (snapshot) => setHeading(snapshot),
+      onSnapshot: (snapshot) => {
+        setHeading(snapshot);
+        positioningPipeline.updateContext({
+          sensorHealth: manager.getDiagnostics().health,
+          heading: snapshot,
+          cadenceStepsPerMin: stepPipeline.getSnapshot().cadenceStepsPerMin,
+          walkingState: stepPipeline.getSnapshot().walkingState,
+        });
+      },
     });
     const unsubSensors = manager.subscribe({
       onMotion: (sample) => {
@@ -114,13 +150,22 @@ export function useSensorController(): SensorControllerState {
       onMagnetometer: (sample) => {
         headingPipeline.processMagnetometer(sample);
       },
-      onDiagnostics: (snapshot) => setDiagnostics(snapshot),
+      onDiagnostics: (snapshot) => {
+        setDiagnostics(snapshot);
+        positioningPipeline.updateContext({
+          sensorHealth: snapshot.health,
+          heading: headingPipeline.getSnapshot(),
+          cadenceStepsPerMin: stepPipeline.getSnapshot().cadenceStepsPerMin,
+          walkingState: stepPipeline.getSnapshot().walkingState,
+        });
+      },
     });
 
     return () => {
       unsubSensors();
       unsubHeading();
       unsubSteps();
+      unsubPositioning();
       // Stop acquisition on cleanup (safe across React 18 StrictMode double-mount).
       manager.stop();
     };
@@ -136,6 +181,8 @@ export function useSensorController(): SensorControllerState {
 
   const stopSensors = useCallback(() => {
     managerRef.current!.stop();
+    // Clear in-memory trajectory history on Stop per Section 14.
+    positioningPipelineRef.current!.clearTrajectory();
   }, []);
 
   const resetSteps = useCallback(() => {
@@ -173,15 +220,33 @@ export function useSensorController(): SensorControllerState {
     headingPipelineRef.current!.clearReorientationFlag();
   }, []);
 
+  const initializeManualPin = useCallback((params: PoseInitParams) => {
+    // Validate and initialize pose BEFORE mutating heading state so invalid
+    // manual inputs never corrupt the active heading estimator.
+    positioningPipelineRef.current!.initializePose(params);
+    headingPipelineRef.current!.resetToKnownHeading(
+      params.headingDeg,
+      params.headingReference,
+      params.headingAccuracyDeg
+    );
+  }, []);
+
+  const resetPositioning = useCallback(() => {
+    positioningPipelineRef.current!.reset();
+    stepPipelineRef.current!.reset();
+    headingPipelineRef.current!.reset();
+  }, []);
+
   const lifecycleState = useMemo(
-    () => derivePhase3Lifecycle(diagnostics),
-    [diagnostics]
+    () => deriveOverallLifecycle(diagnostics, positioning),
+    [diagnostics, positioning]
   );
 
   return {
     diagnostics,
     steps,
     heading,
+    positioning,
     lifecycleState,
     requestPermissions,
     startSensors,
@@ -194,5 +259,7 @@ export function useSensorController(): SensorControllerState {
     resetHeading,
     alignWalkingHeading,
     clearReorientationFlag,
+    initializeManualPin,
+    resetPositioning,
   };
 }
