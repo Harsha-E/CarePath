@@ -22,3 +22,6 @@ worker = [
 dev = [
   "pytest>=8.3.0"
 ]
+
+[tool.setuptools.packages.find]
+include = ["contracts*", "worker*"]
