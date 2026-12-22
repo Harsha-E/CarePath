@@ -10,6 +10,7 @@ export function App() {
   const {
     diagnostics,
     steps,
+    heading,
     lifecycleState,
     requestPermissions,
     startSensors,
@@ -19,6 +20,9 @@ export function App() {
     startCalibration,
     finishCalibration,
     cancelCalibration,
+    resetHeading,
+    alignWalkingHeading,
+    clearReorientationFlag,
   } = useSensorController();
 
   return (
@@ -27,7 +31,7 @@ export function App() {
         <div>
           <h1 className="app-title">CarePath Mobile Positioning</h1>
           <p className="app-subtitle">
-            Phase 2 · Step Detection &amp; Stride Estimation
+            Phase 3 · Heading Estimation &amp; Magnetic Reliability
           </p>
         </div>
         <span className="badge">Contract v1.0.0</span>
@@ -40,9 +44,8 @@ export function App() {
         </div>
       ) : (
         <div className="banner">
-          Phase 2 active: sensors, step detection, walking state &amp; stride
-          estimation. Heading fusion (Phase 3), 2D PDR (Phase 4) &amp; QR (Phase
-          5) are next.
+          Phase 3 active: sensors, steps &amp; heading reliability. 2D PDR
+          engine (Phase 4) and QR relocalization (Phase 5) are next.
         </div>
       )}
 
@@ -61,11 +64,15 @@ export function App() {
           <DiagnosticsScreen
             diagnostics={diagnostics}
             steps={steps}
+            heading={heading}
             onResetSteps={resetSteps}
             onSetUserHeightM={setUserHeightM}
             onStartCalibration={startCalibration}
             onFinishCalibration={finishCalibration}
             onCancelCalibration={cancelCalibration}
+            onResetHeading={resetHeading}
+            onAlignWalkingHeading={alignWalkingHeading}
+            onClearReorientationFlag={clearReorientationFlag}
           />
         ) : null}
 
@@ -73,13 +80,16 @@ export function App() {
           <section className="card">
             <div className="card-header">
               <h2 className="card-title">Live Positioning</h2>
-              <span className="badge warn">Phases 3–4</span>
+              <span className="badge warn">Phase 4</span>
             </div>
             <p className="muted">
-              Step detection is active in Diagnostics ({steps.stepCount} steps,{" "}
-              {steps.walkingState}). Heading estimation, sensor fusion, 2D X/Y
-              coordinates, and drift monitoring will be enabled in Phases 3–4.
-              No simulated coordinates are displayed.
+              Steps ({steps.stepCount}, {steps.walkingState}) and heading (
+              {heading.walkingHeadingDeg !== null
+                ? `${heading.walkingHeadingDeg.toFixed(1)}° ${heading.headingReference}`
+                : "uninitialized"}
+              ) are active in Diagnostics. Sensor fusion, 2D X/Y coordinates,
+              and drift monitoring arrive in Phase 4. No simulated coordinates
+              are displayed.
             </p>
           </section>
         ) : null}

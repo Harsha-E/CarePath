@@ -1,4 +1,8 @@
 import { useState } from "react";
+import type {
+  HeadingReference,
+  HeadingSnapshot,
+} from "../../types/heading.ts";
 import type { SensorDiagnosticsSnapshot, Vec3 } from "../../types/sensors.ts";
 import type {
   StepCalibrationResult,
@@ -8,11 +12,15 @@ import type {
 interface DiagnosticsScreenProps {
   diagnostics: SensorDiagnosticsSnapshot;
   steps: StepPipelineSnapshot;
+  heading: HeadingSnapshot;
   onResetSteps: () => void;
   onSetUserHeightM: (heightM: number | undefined) => void;
   onStartCalibration: () => void;
   onFinishCalibration: (knownDistanceM: number) => StepCalibrationResult;
   onCancelCalibration: () => void;
+  onResetHeading: () => void;
+  onAlignWalkingHeading: (headingDeg: number, reference: HeadingReference) => void;
+  onClearReorientationFlag: () => void;
 }
 
 function fmt(value: number | null | undefined, digits = 3): string {
@@ -26,6 +34,20 @@ function walkingBadgeClass(state: StepPipelineSnapshot["walkingState"]): string 
   if (state === "walking") return "badge ok";
   if (state === "irregular") return "badge warn";
   return "badge";
+}
+
+function magneticBadgeClass(health: HeadingSnapshot["magneticHealth"]): string {
+  if (health === "clean") return "badge ok";
+  if (health === "disturbed") return "badge err";
+  return "badge warn";
+}
+
+function fieldCheckBadgeClass(
+  check: HeadingSnapshot["magneticFieldCheck"]
+): string {
+  if (check === "validated") return "badge ok";
+  if (check === "disturbed") return "badge err";
+  return "badge warn";
 }
 
 function Vec3Triad({ vec, unit }: { vec: Vec3 | null; unit: string }) {
@@ -50,17 +72,22 @@ function Vec3Triad({ vec, unit }: { vec: Vec3 | null; unit: string }) {
 export function DiagnosticsScreen({
   diagnostics,
   steps,
+  heading,
   onResetSteps,
   onSetUserHeightM,
   onStartCalibration,
   onFinishCalibration,
   onCancelCalibration,
+  onResetHeading,
+  onAlignWalkingHeading,
+  onClearReorientationFlag,
 }: DiagnosticsScreenProps) {
   const [showRawGyroDeg, setShowRawGyroDeg] = useState(false);
   const [heightInput, setHeightInput] = useState("1.72");
   const [calibrating, setCalibrating] = useState(false);
   const [knownDistInput, setKnownDistInput] = useState("10");
   const [calMessage, setCalMessage] = useState<string | null>(null);
+  const [alignHeadingInput, setAlignHeadingInput] = useState("0");
 
   const {
     capabilities,
@@ -123,8 +150,128 @@ export function DiagnosticsScreen({
     setCalMessage("Calibration cancelled.");
   };
 
+  const handleAlignHeading = () => {
+    const deg = Number.parseFloat(alignHeadingInput);
+    if (Number.isFinite(deg)) {
+      onAlignWalkingHeading(deg, "relative");
+    }
+  };
+
   return (
     <>
+      <section className="card">
+        <div className="card-header">
+          <h2 className="card-title">Heading Estimator (Phase 3)</h2>
+          <span className={magneticBadgeClass(heading.magneticHealth)}>
+            {heading.magneticHealth}
+          </span>
+        </div>
+        <div className="kv-grid">
+          <span className="kv-label">Walking Heading (CW from North)</span>
+          <span className="kv-value">
+            {heading.walkingHeadingDeg !== null
+              ? `${fmt(heading.walkingHeadingDeg, 1)}°`
+              : "—"}
+          </span>
+          <span className="kv-label">Device Heading (Screen Top)</span>
+          <span className="kv-value">
+            {heading.deviceHeadingDeg !== null
+              ? `${fmt(heading.deviceHeadingDeg, 1)}°`
+              : "—"}
+          </span>
+          <span className="kv-label">Walking Offset (walk − device)</span>
+          <span className="kv-value">{fmt(heading.walkingOffsetDeg, 1)}°</span>
+          <span className="kv-label">Heading Reference</span>
+          <span className="kv-value">
+            <span className="badge">{heading.headingReference}</span>
+          </span>
+          <span className="kv-label">Uncertainty / Confidence</span>
+          <span className="kv-value">
+            {heading.headingAccuracyDeg !== null
+              ? `±${fmt(heading.headingAccuracyDeg, 1)}° (${fmt(heading.headingConfidence, 2)})`
+              : "—"}
+          </span>
+          <span className="kv-label">Compass Updates (OK / Rej.)</span>
+          <span className="kv-value">
+            {heading.acceptedCompassUpdates} / {heading.rejectedCompassUpdates}
+          </span>
+          <span className="kv-label">Compass Health</span>
+          <span className="kv-value">
+            <span className={magneticBadgeClass(heading.magneticHealth)}>
+              {heading.magneticHealth}
+            </span>
+          </span>
+          <span className="kv-label">Magnetic Field Validation</span>
+          <span className="kv-value">
+            <span className={fieldCheckBadgeClass(heading.magneticFieldCheck)}>
+              {heading.magneticFieldCheck}
+            </span>
+          </span>
+          <span className="kv-label">World-Up Yaw Rate</span>
+          <span className="kv-value">
+            {heading.lastWorldUpYawRateRadPerSec !== null
+              ? `${fmt(heading.lastWorldUpYawRateRadPerSec, 3)} rad/s`
+              : "—"}
+          </span>
+          <span className="kv-label">Gyro Bias (x / y / z rad/s)</span>
+          <span className="kv-value">
+            {fmt(heading.gyroBiasRadPerSec.x, 3)} /{" "}
+            {fmt(heading.gyroBiasRadPerSec.y, 3)} /{" "}
+            {fmt(heading.gyroBiasRadPerSec.z, 3)}
+          </span>
+          <span className="kv-label">Device Reorientation</span>
+          <span className="kv-value">
+            <span
+              className={
+                heading.deviceReorientationFlag ? "badge warn" : "badge"
+              }
+            >
+              {heading.deviceReorientationFlag ? "flagged" : "stable"}
+            </span>
+          </span>
+        </div>
+
+        {heading.disturbanceReason ? (
+          <p className="muted" style={{ marginTop: 8 }}>
+            Magnetic status: {heading.disturbanceReason}
+          </p>
+        ) : null}
+        {heading.reorientationReason ? (
+          <p className="muted" style={{ marginTop: 4 }}>
+            Reorientation: {heading.reorientationReason}
+          </p>
+        ) : null}
+
+        <div className="inline-controls">
+          <label className="kv-label" htmlFor="align-heading-input">
+            Walk hdg (°):
+          </label>
+          <input
+            id="align-heading-input"
+            className="num-input"
+            type="number"
+            step="5"
+            value={alignHeadingInput}
+            onChange={(e) => setAlignHeadingInput(e.target.value)}
+          />
+          <button type="button" className="btn small" onClick={handleAlignHeading}>
+            Align (rel.)
+          </button>
+          <button type="button" className="btn small" onClick={onResetHeading}>
+            Reset Hdg
+          </button>
+          {heading.deviceReorientationFlag ? (
+            <button
+              type="button"
+              className="btn small"
+              onClick={onClearReorientationFlag}
+            >
+              Clear Flag
+            </button>
+          ) : null}
+        </div>
+      </section>
+
       <section className="card">
         <div className="card-header">
           <h2 className="card-title">Step Detection &amp; Stride (Phase 2)</h2>
