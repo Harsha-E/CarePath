@@ -8,22 +8,20 @@ interface Props {
 
 export function AuthScreen({ onAuthenticate }: Props) {
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [accountType, setAccountType] = useState<"admin" | "hospital_registry">("admin");
   const [name, setName] = useState("Dr. Lakshmi Prasad");
   const [hospital, setHospital] = useState("King George Hospital, Vizag");
-  const [email, setEmail] = useState("admin@carepath.ap.gov.in");
+  const [email, setEmail] = useState("lakshmi@kghvizag.ap.gov.in");
   const [password, setPassword] = useState("demo-password");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const isAdmin = accountType === "admin";
+  const isRegister = mode === "register";
 
-  const switchRole = (next: "admin" | "hospital_registry") => {
-    setAccountType(next);
-    setError(null);
-    if (mode === "login") {
-      setEmail(next === "admin" ? "admin@carepath.ap.gov.in" : "lakshmi@kghvizag.ap.gov.in");
-    }
+  const inferRole = (addr: string): AuthUser["role"] => {
+    const clean = addr.trim().toLowerCase();
+    return clean.startsWith("admin@") || clean === "admin@carepath.ap.gov.in"
+      ? "admin"
+      : "editor";
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -38,23 +36,28 @@ export function AuthScreen({ onAuthenticate }: Props) {
     }
     setError(null);
     setSubmitting(true);
+    const cleanEmail = email.trim();
+    const resolvedRole = inferRole(cleanEmail);
     const slug = hospital.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20) || "kgh_vizag";
-    const resolvedRole: AuthUser["role"] = isAdmin ? "admin" : "editor";
-    const defaultName = isAdmin ? "CarePath Admin" : name.trim() || "Hospital Registry";
+    const defaultName =
+      resolvedRole === "admin"
+        ? "CarePath Admin"
+        : isRegister
+          ? name.trim() || "Hospital Manager"
+          : cleanEmail.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
     try {
-      const cred =
-        mode === "register"
-          ? await registerWithFirebase(email.trim(), password, defaultName)
-          : await signInWithFirebase(email.trim(), password);
+      const cred = isRegister
+        ? await registerWithFirebase(cleanEmail, password, defaultName)
+        : await signInWithFirebase(cleanEmail, password);
       onAuthenticate({
         id: cred.user.uid,
         tenant_id: `tnt_${slug}`,
         hospital_name: hospital.trim() || "King George Hospital, Vizag",
         name: cred.user.displayName || defaultName,
-        email: cred.user.email || email.trim(),
+        email: cred.user.email || cleanEmail,
         role: resolvedRole,
-        onboarded: mode === "login",
+        onboarded: !isRegister,
       });
     } catch (err) {
       const code = (err as { code?: string })?.code ?? "";
@@ -64,9 +67,9 @@ export function AuthScreen({ onAuthenticate }: Props) {
           tenant_id: `tnt_${slug}`,
           hospital_name: hospital.trim() || "King George Hospital, Vizag",
           name: defaultName,
-          email: email.trim(),
+          email: cleanEmail,
           role: resolvedRole,
-          onboarded: mode === "login",
+          onboarded: !isRegister,
         });
       } else {
         setError(err instanceof Error ? err.message : "Authentication failed.");
@@ -117,11 +120,15 @@ export function AuthScreen({ onAuthenticate }: Props) {
       <div className="auth-card-wrap">
         <div className="auth-card">
           <div className="auth-seg" role="tablist" aria-label="Authentication mode">
+            <div
+              className={`auth-seg-thumb ${isRegister ? "is-right" : ""}`}
+              aria-hidden="true"
+            />
             <button
               type="button"
               role="tab"
-              aria-selected={mode === "login"}
-              className={`auth-seg-btn ${mode === "login" ? "active" : ""}`}
+              aria-selected={!isRegister}
+              className={`auth-seg-btn ${!isRegister ? "active" : ""}`}
               onClick={() => {
                 setError(null);
                 setMode("login");
@@ -132,8 +139,8 @@ export function AuthScreen({ onAuthenticate }: Props) {
             <button
               type="button"
               role="tab"
-              aria-selected={mode === "register"}
-              className={`auth-seg-btn ${mode === "register" ? "active" : ""}`}
+              aria-selected={isRegister}
+              className={`auth-seg-btn ${isRegister ? "active" : ""}`}
               onClick={() => {
                 setError(null);
                 setMode("register");
@@ -143,50 +150,36 @@ export function AuthScreen({ onAuthenticate }: Props) {
             </button>
           </div>
 
-          <div className="role-switch" role="group" aria-label="Account type">
-            <button
-              type="button"
-              className={`role-pill ${isAdmin ? "active-admin" : ""}`}
-              onClick={() => switchRole("admin")}
-            >
-              1. Admin
-            </button>
-            <button
-              type="button"
-              className={`role-pill ${!isAdmin ? "active-registry" : ""}`}
-              onClick={() => switchRole("hospital_registry")}
-            >
-              2. Hospital Registry &amp; Management
-            </button>
-          </div>
-
           {error && <div className="notice notice-danger">{error}</div>}
 
           <form onSubmit={handleSubmit} className="auth-form">
-            {mode === "register" && (
-              <>
+            <div className={`auth-expand ${isRegister ? "open" : ""}`} aria-hidden={!isRegister}>
+              <div className="auth-expand-inner">
                 <div className="field">
                   <label>Full Name</label>
                   <input
                     className="input"
                     value={name}
-                    placeholder={isAdmin ? "Suresh Kumar" : "Dr. Lakshmi Prasad"}
+                    placeholder="Dr. Lakshmi Prasad"
                     onChange={(e) => setName(e.target.value)}
-                    required
+                    required={isRegister}
+                    tabIndex={isRegister ? 0 : -1}
                   />
                 </div>
                 <div className="field">
-                  <label>{isAdmin ? "Department" : "Hospital / Organization"}</label>
+                  <label>Hospital / Organization</label>
                   <input
                     className="input"
                     value={hospital}
-                    placeholder={isAdmin ? "AP Health Grid" : "King George Hospital, Vizag"}
+                    placeholder="King George Hospital, Vizag"
                     onChange={(e) => setHospital(e.target.value)}
-                    required
+                    required={isRegister}
+                    tabIndex={isRegister ? 0 : -1}
                   />
                 </div>
-              </>
-            )}
+              </div>
+            </div>
+
             <div className="field">
               <label>Work Email</label>
               <input
@@ -212,14 +205,10 @@ export function AuthScreen({ onAuthenticate }: Props) {
             <button
               type="submit"
               disabled={submitting}
-              className={`btn ${isAdmin ? "btn-primary" : "btn-amber"}`}
+              className="btn btn-primary"
               style={{ width: "100%", marginTop: 6 }}
             >
-              {submitting
-                ? "Please wait..."
-                : mode === "login"
-                  ? `Sign in as ${isAdmin ? "Admin" : "Hospital Registry"}`
-                  : "Register & continue"}
+              {submitting ? "Please wait..." : isRegister ? "Create account" : "Sign in"}
             </button>
           </form>
 
