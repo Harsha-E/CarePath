@@ -8,8 +8,8 @@
  *   clearly when serving offline/stale data.
  */
 
-const SHELL_CACHE = "carepath-shell-v1";
-const PUBLIC_BUNDLE_CACHE = "carepath-public-bundles-v1";
+const SHELL_CACHE = "carepath-shell-v2";
+const PUBLIC_BUNDLE_CACHE = "carepath-public-bundles-v2";
 
 const FORBIDDEN_PATTERNS = [
   /firestore\.googleapis\.com/i,
