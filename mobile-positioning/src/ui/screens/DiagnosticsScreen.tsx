@@ -1,8 +1,18 @@
 import { useState } from "react";
 import type { SensorDiagnosticsSnapshot, Vec3 } from "../../types/sensors.ts";
+import type {
+  StepCalibrationResult,
+  StepPipelineSnapshot,
+} from "../../types/steps.ts";
 
 interface DiagnosticsScreenProps {
   diagnostics: SensorDiagnosticsSnapshot;
+  steps: StepPipelineSnapshot;
+  onResetSteps: () => void;
+  onSetUserHeightM: (heightM: number | undefined) => void;
+  onStartCalibration: () => void;
+  onFinishCalibration: (knownDistanceM: number) => StepCalibrationResult;
+  onCancelCalibration: () => void;
 }
 
 function fmt(value: number | null | undefined, digits = 3): string {
@@ -10,6 +20,12 @@ function fmt(value: number | null | undefined, digits = 3): string {
     return "—";
   }
   return value.toFixed(digits);
+}
+
+function walkingBadgeClass(state: StepPipelineSnapshot["walkingState"]): string {
+  if (state === "walking") return "badge ok";
+  if (state === "irregular") return "badge warn";
+  return "badge";
 }
 
 function Vec3Triad({ vec, unit }: { vec: Vec3 | null; unit: string }) {
@@ -31,8 +47,21 @@ function Vec3Triad({ vec, unit }: { vec: Vec3 | null; unit: string }) {
   );
 }
 
-export function DiagnosticsScreen({ diagnostics }: DiagnosticsScreenProps) {
+export function DiagnosticsScreen({
+  diagnostics,
+  steps,
+  onResetSteps,
+  onSetUserHeightM,
+  onStartCalibration,
+  onFinishCalibration,
+  onCancelCalibration,
+}: DiagnosticsScreenProps) {
   const [showRawGyroDeg, setShowRawGyroDeg] = useState(false);
+  const [heightInput, setHeightInput] = useState("1.72");
+  const [calibrating, setCalibrating] = useState(false);
+  const [knownDistInput, setKnownDistInput] = useState("10");
+  const [calMessage, setCalMessage] = useState<string | null>(null);
+
   const {
     capabilities,
     lastMotion,
@@ -59,8 +88,142 @@ export function DiagnosticsScreen({ diagnostics }: DiagnosticsScreenProps) {
     : lastMotion?.rotationRateRadPerSec ?? null;
   const gyroUnit = showRawGyroDeg ? "°/s" : "rad/s";
 
+  const handleApplyHeight = () => {
+    const parsed = Number.parseFloat(heightInput);
+    if (Number.isFinite(parsed) && parsed >= 1.2 && parsed <= 2.3) {
+      onSetUserHeightM(parsed);
+      setCalMessage(`Seeded default K from height ${parsed.toFixed(2)} m (resets calibration).`);
+    } else {
+      setCalMessage("Enter a height between 1.20 m and 2.30 m.");
+    }
+  };
+
+  const handleToggleCalibration = () => {
+    if (!calibrating) {
+      onStartCalibration();
+      setCalibrating(true);
+      setCalMessage("Calibration recording: walk a known straight distance, then tap Finish.");
+    } else {
+      const dist = Number.parseFloat(knownDistInput);
+      const res = onFinishCalibration(dist);
+      setCalibrating(false);
+      if (res.accepted) {
+        setCalMessage(
+          `Calibrated (${res.stepsUsed} steps): K ${res.previousK.toFixed(3)} → ${res.updatedK.toFixed(3)}`
+        );
+      } else {
+        setCalMessage(`Calibration rejected: ${res.reason ?? "invalid input"}`);
+      }
+    }
+  };
+
+  const handleCancelCalibration = () => {
+    onCancelCalibration();
+    setCalibrating(false);
+    setCalMessage("Calibration cancelled.");
+  };
+
   return (
     <>
+      <section className="card">
+        <div className="card-header">
+          <h2 className="card-title">Step Detection &amp; Stride (Phase 2)</h2>
+          <span className={walkingBadgeClass(steps.walkingState)}>
+            {steps.walkingState}
+          </span>
+        </div>
+        <div className="kv-grid">
+          <span className="kv-label">Detected Steps</span>
+          <span className="kv-value">{steps.stepCount}</span>
+          <span className="kv-label">Cadence</span>
+          <span className="kv-value">{fmt(steps.cadenceStepsPerMin, 1)} spm</span>
+          <span className="kv-label">Last Step Quality</span>
+          <span className="kv-value">
+            {steps.lastStep ? fmt(steps.lastStep.quality, 2) : "—"}
+          </span>
+          <span className="kv-label">Last Step Length</span>
+          <span className="kv-value">
+            {steps.lastStepLength
+              ? `${fmt(steps.lastStepLength.stepLengthM, 2)} ± ${fmt(steps.lastStepLength.uncertaintyM, 2)} m`
+              : "—"}
+          </span>
+          <span className="kv-label">Scalar Distance Sum (not 2D X/Y)</span>
+          <span className="kv-value">
+            {fmt(steps.cumulativeDistanceM, 2)} ±{" "}
+            {fmt(steps.cumulativeDistanceSigmaM, 2)} m
+          </span>
+          <span className="kv-label">Rejected False / Duplicate</span>
+          <span className="kv-value">
+            {steps.rejectedFalseSteps} / {steps.rejectedDuplicateSteps}
+          </span>
+          <span className="kv-label">Weinberg K ({steps.isCalibrated ? "calibrated" : "default"})</span>
+          <span className="kv-value">{fmt(steps.calibrationFactorK, 4)}</span>
+          <span className="kv-label">Filtered Accel / Variance</span>
+          <span className="kv-value">
+            {fmt(steps.filteredAccelMs2, 2)} m/s² · {fmt(steps.signalVariance, 3)}
+          </span>
+        </div>
+
+        <div className="inline-controls">
+          <label className="kv-label" htmlFor="height-m-input">
+            Height (m):
+          </label>
+          <input
+            id="height-m-input"
+            className="num-input"
+            type="number"
+            step="0.01"
+            min="1.2"
+            max="2.3"
+            value={heightInput}
+            onChange={(e) => setHeightInput(e.target.value)}
+          />
+          <button type="button" className="btn small" onClick={handleApplyHeight}>
+            Apply
+          </button>
+          <button type="button" className="btn small" onClick={onResetSteps}>
+            Reset Steps
+          </button>
+        </div>
+
+        <div className="inline-controls">
+          <label className="kv-label" htmlFor="cal-dist-input">
+            Known dist (m):
+          </label>
+          <input
+            id="cal-dist-input"
+            className="num-input"
+            type="number"
+            step="0.5"
+            min="1"
+            value={knownDistInput}
+            onChange={(e) => setKnownDistInput(e.target.value)}
+          />
+          <button
+            type="button"
+            className={`btn small ${calibrating ? "primary" : ""}`}
+            onClick={handleToggleCalibration}
+          >
+            {calibrating ? "Finish Cal." : "Start Cal."}
+          </button>
+          {calibrating ? (
+            <button
+              type="button"
+              className="btn small danger"
+              onClick={handleCancelCalibration}
+            >
+              Cancel
+            </button>
+          ) : null}
+        </div>
+
+        {calMessage ? (
+          <p className="muted" style={{ marginTop: 8 }}>
+            {calMessage}
+          </p>
+        ) : null}
+      </section>
+
       <section className="card">
         <div className="card-header">
           <h2 className="card-title">Stream Health</h2>

@@ -9,10 +9,16 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("init");
   const {
     diagnostics,
+    steps,
     lifecycleState,
     requestPermissions,
     startSensors,
     stopSensors,
+    resetSteps,
+    setUserHeightM,
+    startCalibration,
+    finishCalibration,
+    cancelCalibration,
   } = useSensorController();
 
   return (
@@ -20,7 +26,9 @@ export function App() {
       <header className="app-header">
         <div>
           <h1 className="app-title">CarePath Mobile Positioning</h1>
-          <p className="app-subtitle">Phase 1 · Sensor Acquisition Shell</p>
+          <p className="app-subtitle">
+            Phase 2 · Step Detection &amp; Stride Estimation
+          </p>
         </div>
         <span className="badge">Contract v1.0.0</span>
       </header>
@@ -32,8 +40,9 @@ export function App() {
         </div>
       ) : (
         <div className="banner">
-          Phase 1 active: live sensor diagnostics only. PDR, fusion, and QR
-          relocalization arrive in Phases 2–5.
+          Phase 2 active: sensors, step detection, walking state &amp; stride
+          estimation. Heading fusion (Phase 3), 2D PDR (Phase 4) &amp; QR (Phase
+          5) are next.
         </div>
       )}
 
@@ -49,19 +58,28 @@ export function App() {
         ) : null}
 
         {activeTab === "diagnostics" ? (
-          <DiagnosticsScreen diagnostics={diagnostics} />
+          <DiagnosticsScreen
+            diagnostics={diagnostics}
+            steps={steps}
+            onResetSteps={resetSteps}
+            onSetUserHeightM={setUserHeightM}
+            onStartCalibration={startCalibration}
+            onFinishCalibration={finishCalibration}
+            onCancelCalibration={cancelCalibration}
+          />
         ) : null}
 
         {activeTab === "live" ? (
           <section className="card">
             <div className="card-header">
               <h2 className="card-title">Live Positioning</h2>
-              <span className="badge warn">Phases 2–4</span>
+              <span className="badge warn">Phases 3–4</span>
             </div>
             <p className="muted">
-              Step detection, heading estimation, sensor fusion, PDR coordinate
-              updates, and drift monitoring will be enabled here after Phase 1
-              sensor verification. No simulated coordinates are displayed.
+              Step detection is active in Diagnostics ({steps.stepCount} steps,{" "}
+              {steps.walkingState}). Heading estimation, sensor fusion, 2D X/Y
+              coordinates, and drift monitoring will be enabled in Phases 3–4.
+              No simulated coordinates are displayed.
             </p>
           </section>
         ) : null}
