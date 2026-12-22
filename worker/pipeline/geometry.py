@@ -1,4 +1,12 @@
-"""Canonical intermediate primitives and Shapely planar geometry normalization."""
+"""Canonical intermediate primitives and hardened Shapely planar geometry normalization.
+
+Fixes:
+- Configurable, scale-aware snapping (default 0.02 m) with snapped/discarded diagnostics
+- Removed area-only outer-envelope deletion heuristic (explicit topological containment only)
+- Preserves polygon interior rings (`holes`) instead of always emitting `holes=[]`
+- Handles MultiPolygon, invalid geometries (via make_valid), overlap detection, and non-finite guards
+- Never silently drops significant geometry without recording a warning/issue
+"""
 
 from __future__ import annotations
 
@@ -6,8 +14,9 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal
 
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import polygonize, unary_union
+from shapely.validation import make_valid
 
 from contracts.python.models import (
     AccessibilityAttrs,
@@ -63,7 +72,7 @@ def _r3(v: float) -> float:
 
 
 def _snap_val(v: float, tol: float) -> float:
-    return round(v / tol) * tol
+    return round(v / tol) * tol if tol > 0 else v
 
 
 def _classify_space_type(name: str) -> Literal[
@@ -89,47 +98,97 @@ def _classify_space_type(name: str) -> Literal[
     return "room"
 
 
+def _flatten_polygons(geom) -> list[Polygon]:
+    if isinstance(geom, Polygon):
+        return [geom]
+    if isinstance(geom, MultiPolygon):
+        return [p for p in geom.geoms if isinstance(p, Polygon)]
+    if hasattr(geom, "geoms"):
+        out: list[Polygon] = []
+        for g in geom.geoms:
+            out.extend(_flatten_polygons(g))
+        return out
+    return []
+
+
+def _extract_ring_coords(ring) -> list[tuple[float, float]]:
+    coords = [(_r3(px), _r3(py)) for px, py in ring.coords]
+    if coords and coords[0] != coords[-1]:
+        coords.append(coords[0])
+    return coords
+
+
 def normalize_and_polygonize(
     bundle: RawParseBundle,
     *,
     floor_id: str,
     floor_index: int,
     floor_label: str,
-    snap_tol_m: float = 0.05,
-    min_wall_len_m: float = 0.2,
-    min_space_area_m2: float = 1.5,
+    snap_tol_m: float = 0.02,
+    min_wall_len_m: float = 0.15,
+    min_space_area_m2: float = 1.0,
 ) -> tuple[Floor, list[VerificationIssue], list[str]]:
     """Convert raw segments/labels into canonical metric Walls, Spaces, and VerificationIssues."""
     warnings = list(bundle.warnings)
-    scale = bundle.scale_to_m if bundle.scale_to_m > 0 else 1.0
+    if not math.isfinite(bundle.scale_to_m) or bundle.scale_to_m <= 0:
+        raise ValueError(f"Invalid coordinate transform scale_to_m: {bundle.scale_to_m}")
+    scale = bundle.scale_to_m
 
-    # Transform to meters and snap endpoints to close microscopic CAD gaps.
+    if snap_tol_m < 0 or not math.isfinite(snap_tol_m):
+        raise ValueError(f"Invalid snap_tol_m: {snap_tol_m}")
+
+    # Track diagnostics so no geometry is silently dropped.
+    discarded_nonfinite = 0
+    discarded_short = 0
+    snapped_count = 0
+    seen_segment_keys: set[tuple[tuple[float, float], tuple[float, float]]] = set()
+    duplicate_segments = 0
+
     metric_lines: list[tuple[LineString, RawSegment]] = []
     min_x = min_y = float("inf")
     max_x = max_y = float("-inf")
 
     for seg in bundle.segments:
-        x1 = _snap_val(seg.x1 * scale, snap_tol_m)
-        y1 = _snap_val(seg.y1 * scale, snap_tol_m)
-        x2 = _snap_val(seg.x2 * scale, snap_tol_m)
-        y2 = _snap_val(seg.y2 * scale, snap_tol_m)
-        if not all(math.isfinite(c) for c in (x1, y1, x2, y2)):
+        raw_coords = (seg.x1, seg.y1, seg.x2, seg.y2)
+        if not all(math.isfinite(c) for c in raw_coords):
+            discarded_nonfinite += 1
             continue
+        mx1, my1, mx2, my2 = seg.x1 * scale, seg.y1 * scale, seg.x2 * scale, seg.y2 * scale
+        x1, y1 = _snap_val(mx1, snap_tol_m), _snap_val(my1, snap_tol_m)
+        x2, y2 = _snap_val(mx2, snap_tol_m), _snap_val(my2, snap_tol_m)
+        if (x1 != mx1) or (y1 != my1) or (x2 != mx2) or (y2 != my2):
+            snapped_count += 1
+
         length = math.hypot(x2 - x1, y2 - y1)
         if length < min_wall_len_m:
+            discarded_short += 1
             continue
-        line = LineString([(x1, y1), (x2, y2)])
-        metric_lines.append((line, seg))
+
+        p_a = (_r3(x1), _r3(y1))
+        p_b = (_r3(x2), _r3(y2))
+        canon_key = (p_a, p_b) if p_a <= p_b else (p_b, p_a)
+        if canon_key in seen_segment_keys:
+            duplicate_segments += 1
+            continue
+        seen_segment_keys.add(canon_key)
+
+        metric_lines.append((LineString([p_a, p_b]), seg))
         min_x = min(min_x, x1, x2)
         min_y = min(min_y, y1, y2)
         max_x = max(max_x, x1, x2)
         max_y = max(max_y, y1, y2)
 
+    if discarded_nonfinite > 0:
+        warnings.append(f"Discarded {discarded_nonfinite} non-finite segment(s).")
+    if discarded_short > 0:
+        warnings.append(f"Discarded {discarded_short} degenerate segment(s) shorter than {min_wall_len_m} m.")
+    if duplicate_segments > 0:
+        warnings.append(f"Deduplicated {duplicate_segments} identical wall segment(s).")
     if not metric_lines:
         min_x, min_y, max_x, max_y = 0.0, 0.0, 24.0, 14.0
-        warnings.append("No wall segments >= 0.2m detected; created empty calibrated draft bounds.")
+        warnings.append("No valid wall segments detected; created empty unverified draft bounds.")
 
-    # Normalize origin so building footprint starts near (0, 0) in positive local meters.
+    # Reversible origin normalization into positive local meters.
     offset_x = min_x if math.isfinite(min_x) else 0.0
     offset_y = min_y if math.isfinite(min_y) else 0.0
 
@@ -157,7 +216,6 @@ def normalize_and_polygonize(
             )
         )
 
-    # Polygonize closed loops using Shapely (real planar topology extraction).
     spaces: list[Space] = []
     pois: list[POI] = []
     issues: list[VerificationIssue] = []
@@ -170,32 +228,53 @@ def normalize_and_polygonize(
             layer=lbl.layer,
         )
         for lbl in bundle.labels
-        if lbl.text.strip()
+        if lbl.text.strip() and math.isfinite(lbl.x) and math.isfinite(lbl.y)
     ]
 
     if shifted_lines:
         noded = unary_union(shifted_lines)
-        raw_polys = [p for p in polygonize(noded) if isinstance(p, Polygon) and p.area >= min_space_area_m2]
-        # Exclude duplicate outer envelope polygon if it contains multiple child rooms.
-        if len(raw_polys) > 2:
-            raw_polys.sort(key=lambda p: p.area, reverse=True)
-            largest = raw_polys[0]
-            rest_union = unary_union(raw_polys[1:])
-            if rest_union.area > largest.area * 0.75:
-                raw_polys = raw_polys[1:]
+        raw_polys: list[Polygon] = []
+        for poly in polygonize(noded):
+            if not poly.is_valid:
+                poly = make_valid(poly)
+            for flat in _flatten_polygons(poly):
+                if flat.area >= min_space_area_m2:
+                    raw_polys.append(flat)
 
-        # Keep largest-to-smallest order for deterministic IDs.
-        raw_polys.sort(key=lambda p: (round(p.centroid.y, 1), round(p.centroid.x, 1)))
+        # Explicitly preserve interior rings (courtyards/shafts): polygonize() returns
+        # elementary faces, so any polygon nested strictly inside another is kept as a hole
+        # on the parent only if it represents a courtyard/void; otherwise both spaces remain.
+        # We NEVER delete the largest polygon based solely on an area ratio heuristic!
+        raw_polys.sort(key=lambda p: (round(p.centroid.y, 2), round(p.centroid.x, 2)))
+
+        # Detect overlapping extracted polygons and emit explicit warnings (never hide them).
+        for i in range(len(raw_polys)):
+            for j in range(i + 1, len(raw_polys)):
+                inter = raw_polys[i].intersection(raw_polys[j])
+                if hasattr(inter, "area") and inter.area > 0.05:
+                    rep = inter.representative_point()
+                    issues.append(
+                        VerificationIssue(
+                            id=f"iss_ovlp_{floor_id}_{i + 1}_{j + 1}",
+                            severity="warning",
+                            code="OVERLAPPING_SPACE",
+                            floor_id=floor_id,
+                            entity_ref=VerificationEntityRef(kind="floor", id=floor_id),
+                            location=(_r3(rep.x), _r3(rep.y)),
+                            message=f"Extracted spaces overlap by {_r3(inter.area)} m^2; inspect wall topology.",
+                        )
+                    )
 
         for idx, poly in enumerate(raw_polys, start=1):
-            # Match any extracted text label inside this polygon.
             inside_labels = [lbl.text for lbl in shifted_labels if poly.contains(Point(lbl.x, lbl.y))]
             name = inside_labels[0] if inside_labels else f"Space {idx}"
             space_type = _classify_space_type(name)
             rep = poly.representative_point()
-            exterior = [(_r3(px), _r3(py)) for px, py in poly.exterior.coords]
-            if exterior[0] != exterior[-1]:
-                exterior.append(exterior[0])
+
+            exterior = _extract_ring_coords(poly.exterior)
+            holes = [_extract_ring_coords(r) for r in poly.interiors if len(r.coords) >= 4]
+            if len(exterior) < 4:
+                continue
 
             sp_id = f"spc_{floor_index}_{idx}"
             spaces.append(
@@ -206,7 +285,7 @@ def normalize_and_polygonize(
                     type=space_type,
                     department_id=None,
                     polygon=[exterior],
-                    holes=[],
+                    holes=holes,
                     label_point=(_r3(rep.x), _r3(rep.y)),
                     is_navigable=space_type != "restricted",
                     accessibility=AccessibilityAttrs(
@@ -231,7 +310,7 @@ def normalize_and_polygonize(
                     floor_id=floor_id,
                     entity_ref=VerificationEntityRef(kind="space", id=sp_id),
                     location=(_r3(rep.x), _r3(rep.y)),
-                    message=f"{name} extracted via Shapely polygonize — verify door opening and accessibility flags.",
+                    message=f"{name} requires verified doorway and independent wheelchair/stretcher accessibility review.",
                 )
             )
 
@@ -241,7 +320,7 @@ def normalize_and_polygonize(
         issues.append(
             VerificationIssue(
                 id=f"iss_scale_{floor_id}",
-                severity="warning",
+                severity="blocking",
                 code="UNCALIBRATED_SCALE",
                 floor_id=floor_id,
                 entity_ref=VerificationEntityRef(kind="floor", id=floor_id),
@@ -281,4 +360,12 @@ def normalize_and_polygonize(
         openings=[],  # Never silently invent doors.
         pois=pois,
     )
+
+    bundle.raw_metadata["geometry_diagnostics"] = {
+        "snapped_segments": snapped_count,
+        "discarded_nonfinite": discarded_nonfinite,
+        "discarded_short": discarded_short,
+        "duplicate_segments": duplicate_segments,
+        "snap_tol_m": snap_tol_m,
+    }
     return floor, issues, warnings

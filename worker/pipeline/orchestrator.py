@@ -16,6 +16,7 @@ from worker.pipeline.parsers import (
     parse_raster_image,
     parse_svg_file,
 )
+from worker.pipeline.svg_safety import verify_magic_bytes
 
 
 @dataclass
@@ -58,8 +59,9 @@ def process_floorplan_file(
     source_id: str,
     version_id: str = "ver_0001_draft",
 ) -> PipelineOutput:
-    """Run license-gated deterministic parser -> Shapely polygonize -> NetworkX graph."""
+    """Run magic-byte/XML check -> license-gated parser -> Shapely polygonize -> NetworkX graph."""
     fmt = detect_format_from_name(filename)
+    verify_magic_bytes(filename, file_path.read_bytes())
     select_ingestion_route(fmt, verify_licenses=True)
 
     if fmt == "dxf":

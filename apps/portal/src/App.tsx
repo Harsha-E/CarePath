@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Box,
@@ -19,38 +19,40 @@ import {
 } from "lucide-react";
 import {
   loadTenantProjectsFromFirestore,
+  resolveAuthenticatedProfile,
   saveProjectToFirestore,
   signOutFirebase,
+  subscribeAuthState,
 } from "./lib/firebase.ts";
 import { AuthScreen } from "./components/AuthScreen.tsx";
 import { FloorEditor2D } from "./components/FloorEditor2D.tsx";
-import { HospitalViewer25D } from "./components/HospitalViewer25D.tsx";
 import { QrCard } from "./components/QrCard.tsx";
 import { useLenis } from "./lib/useLenis.ts";
-import {
-  createPendingFloorDraft,
-  parseDxfFloorPlan,
-  parseSvgFloorPlan,
-} from "./lib/floorPlanParser.ts";
 import {
   ADAPTER_BY_FORMAT,
   canTransition,
   isTerminalState,
+  MAX_UPLOAD_BYTES,
   sha256HexBrowser,
   STATE_TO_STAGE,
   validateUploadedFileMeta,
 } from "./lib/jobStateMachine.ts";
 import { computeRoute } from "./lib/router.ts";
 import {
-  createDemoHospitalProject,
   createEmptyProject,
   getPublishBlockers,
   loadStoredProjects,
-  loadStoredUser,
   publishProjectSnapshot,
   saveStoredProjects,
   saveStoredUser,
 } from "./lib/store.ts";
+
+const HospitalViewer25D = lazy(() =>
+  import("./components/HospitalViewer25D.tsx").then((m) => ({ default: m.HospitalViewer25D }))
+);
+
+const WORKER_API_URL =
+  (import.meta.env.VITE_WORKER_API_URL as string | undefined)?.trim().replace(/\/$/, "") ?? "";
 import type {
   AuthUser,
   HospitalProject,
@@ -60,7 +62,10 @@ import type {
 } from "./lib/types.ts";
 
 export function App() {
-  const [user, setUser] = useState<AuthUser | null>(() => loadStoredUser());
+  // Restore session strictly from Firebase Auth state (never trust localStorage user object).
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [projects, setProjects] = useState<HospitalProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [route, setRoute] = useState<PortalRoute>("dashboard");
@@ -90,31 +95,41 @@ export function App() {
   const contentInnerRef = useRef<HTMLDivElement>(null);
   useLenis(contentScrollRef, contentInnerRef, route);
 
-  // Load tenant projects on login (Firestore first, localStorage fallback, seed demo if empty).
+  useEffect(() => {
+    const unsub = subscribeAuthState((fbUser) => {
+      if (!fbUser) {
+        setUser(null);
+        setAuthReady(true);
+        return;
+      }
+      void resolveAuthenticatedProfile(fbUser).then((profile) => {
+        setUser(profile);
+        setAuthReady(true);
+      });
+    });
+    return unsub;
+  }, []);
+
+  // Load tenant projects on login (Firestore first, localStorage fallback — NO mock/demo auto-seeding).
   useEffect(() => {
     if (!user) return;
     let active = true;
     const localStored = loadStoredProjects(user.tenant_id);
-    const initial =
-      localStored.length > 0
-        ? localStored
-        : [createDemoHospitalProject(user.tenant_id, user.name)];
-    setProjects(initial);
-    setActiveProjectId((prev) => prev ?? initial[0]?.id ?? null);
-    saveStoredProjects(user.tenant_id, initial);
+    setProjects(localStored);
+    setActiveProjectId((prev) => prev ?? localStored[0]?.id ?? null);
 
-    void loadTenantProjectsFromFirestore(user.tenant_id).then((remote) => {
-      if (!active || remote === null) return;
-      if (remote.length > 0) {
-        setProjects(remote);
-        setActiveProjectId((prev) =>
-          prev && remote.some((p) => p.id === prev) ? prev : remote[0].id
-        );
-        saveStoredProjects(user.tenant_id, remote);
-      } else {
-        // First time this tenant connects to Firestore: seed initial project(s).
-        for (const proj of initial) void saveProjectToFirestore(proj);
+    void loadTenantProjectsFromFirestore(user.tenant_id).then((res) => {
+      if (!active) return;
+      if (!res.ok) {
+        setSyncError(`Cloud sync unavailable: ${res.error}`);
+        return;
       }
+      setSyncError(null);
+      setProjects(res.projects);
+      setActiveProjectId((prev) =>
+        prev && res.projects.some((p) => p.id === prev) ? prev : res.projects[0]?.id ?? null
+      );
+      saveStoredProjects(user.tenant_id, res.projects);
     });
 
     return () => {
@@ -127,7 +142,10 @@ export function App() {
     saveStoredProjects(user.tenant_id, projects);
     const timer = window.setTimeout(() => {
       for (const proj of projects) {
-        void saveProjectToFirestore(proj);
+        void saveProjectToFirestore(proj).then((res) => {
+          if (!res.ok) setSyncError(`Cloud sync warning: ${res.error}`);
+          else setSyncError(null);
+        });
       }
     }, 800);
     return () => window.clearTimeout(timer);
@@ -290,11 +308,21 @@ export function App() {
       allFloors.find((f) => f.id === uploadTargetFloor) ?? allFloors[0];
     if (!targetFloor) return;
 
+    // Enforce size limit BEFORE reading the full file into memory.
+    if (file.size <= 0) {
+      setUploadError("Uploaded file is empty (0 bytes).");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setUploadError(`File exceeds the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB portal limit.`);
+      return;
+    }
+
     const now = new Date().toISOString();
     const buf = await file.arrayBuffer();
     const sha = await sha256HexBrowser(buf);
     const previewText =
-      file.name.toLowerCase().endsWith(".svg") || file.name.toLowerCase().endsWith(".dxf")
+      file.name.toLowerCase().endsWith(".svg")
         ? new TextDecoder().decode(buf)
         : undefined;
 
@@ -335,147 +363,152 @@ export function App() {
     }));
     setRoute("jobs");
 
-    // Formal pipeline execution: uploaded -> validating -> queued -> parsing -> extracting_geometry -> generating_model -> completed
-    setTimeout(() => {
-      appendJobTransition(jobId, "validating", 10, "Running magic-byte, size, format, and safety checks.");
-      if (!validation.ok || !validation.detectedFormat) {
-        setUploadError(validation.error?.message ?? "File validation failed.");
-        appendJobTransition(
-          jobId,
-          "validation_failed",
-          10,
-          validation.error?.message ?? "Validation failed.",
-          { error: validation.error }
-        );
+    appendJobTransition(jobId, "validating", 10, "Running file validation and SHA-256 checksum.");
+    if (!validation.ok || !validation.detectedFormat) {
+      setUploadError(validation.error?.message ?? "File validation failed.");
+      appendJobTransition(
+        jobId,
+        "validation_failed",
+        10,
+        validation.error?.message ?? "Validation failed.",
+        { error: validation.error }
+      );
+      return;
+    }
+
+    if (!WORKER_API_URL) {
+      const msg = "Geometry worker URL (VITE_WORKER_API_URL) is not configured. Source preserved; no authoritative model was generated.";
+      appendJobTransition(jobId, "failed_retryable", 15, msg, {
+        error: { code: "WORKER_UNAVAILABLE", message: msg, retryable: true, stage: "queue" },
+      });
+      return;
+    }
+
+    appendJobTransition(
+      jobId,
+      "queued",
+      20,
+      `Submitting to configured worker (${WORKER_API_URL}).`
+    );
+
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("facility_id", activeProject.id);
+      form.append("building_id", activeProject.draft.buildings[0].id);
+      form.append("floor_id", targetFloor.id);
+      form.append("floor_index", String(targetFloor.floor_index));
+      form.append("floor_label", targetFloor.floor_label);
+      form.append("source_id", sourceId);
+
+      appendJobTransition(jobId, "parsing", 45, "Worker parsing and validating geometry.");
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 35_000);
+      const resp = await fetch(`${WORKER_API_URL}/api/v1/process-floorplan`, {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      }).finally(() => window.clearTimeout(timeoutId));
+
+      if (!resp.ok) {
+        const retryable = resp.status >= 500 || resp.status === 429;
+        let detail = `Worker rejected upload (HTTP ${resp.status}).`;
+        try {
+          const errBody = await resp.json();
+          if (errBody?.detail?.message) detail = String(errBody.detail.message);
+          else if (typeof errBody?.detail === "string") detail = errBody.detail;
+        } catch {
+          // Keep HTTP status message.
+        }
+        appendJobTransition(jobId, retryable ? "failed_retryable" : "failed_terminal", 45, detail, {
+          error: { code: `HTTP_${resp.status}`, message: detail, retryable, stage: "parse" },
+        });
         return;
       }
 
-      setTimeout(() => {
-        appendJobTransition(
-          jobId,
-          "queued",
-          18,
-          `Routed to adapter '${ADAPTER_BY_FORMAT[validation.detectedFormat!]}'.`
+      const data = await resp.json();
+      if (!data?.floor_draft || !data?.nav_graph_draft || data.sha256 !== sha) {
+        const msg = data?.sha256 !== sha
+          ? "Checksum mismatch between uploaded file and worker response."
+          : "Worker returned an incomplete processing result.";
+        appendJobTransition(jobId, "failed_terminal", 45, msg, {
+          error: { code: "INVALID_WORKER_RESPONSE", message: msg, retryable: false, stage: "model" },
+        });
+        return;
+      }
+
+      appendJobTransition(jobId, "extracting_geometry", 75, "Applying verified draft geometry.");
+      appendJobTransition(jobId, "generating_model", 90, "Updating draft facility model (published bundles untouched).");
+
+      const floorDraft = data.floor_draft as typeof targetFloor;
+      const navGraphDraft = data.nav_graph_draft as typeof activeProject.nav_graph_draft;
+      const issuesDraft = (data.verification_issues ?? []) as typeof activeProject.draft.verification_issues;
+
+      updateActiveProject((p) => {
+        const updatedFloors = p.draft.buildings[0].floors.map((f) =>
+          f.id === targetFloor.id ? floorDraft : f
         );
-        setTimeout(() => {
-          appendJobTransition(jobId, "parsing", 40, `Parsing ${validation.detectedFormat} primitives.`);
-          setTimeout(() => {
-            appendJobTransition(jobId, "extracting_geometry", 70, "Normalizing walls, spaces, and verification issues.");
-            setTimeout(async () => {
-              appendJobTransition(jobId, "generating_model", 90, "Updating draft facility model (no published bundle modified).");
+        const remainingIssues = p.draft.verification_issues.filter(
+          (iss) => iss.floor_id !== targetFloor.id
+        );
+        return {
+          ...p,
+          updated_at: new Date().toISOString(),
+          draft: {
+            ...p.draft,
+            provenance_sources: [
+              ...p.draft.provenance_sources,
+              {
+                source_id: sourceId,
+                filename: file.name,
+                format: validation.detectedFormat!,
+                sha256: sha,
+                uploaded_at: now,
+              },
+            ],
+            buildings: [
+              { ...p.draft.buildings[0], floors: updatedFloors },
+              ...p.draft.buildings.slice(1),
+            ],
+            verification_issues: [...remainingIssues, ...issuesDraft],
+          },
+          nav_graph_draft: {
+            ...p.nav_graph_draft,
+            nodes: [
+              ...p.nav_graph_draft.nodes.filter((n) => n.floor_id !== targetFloor.id),
+              ...navGraphDraft.nodes,
+            ],
+            edges: [
+              ...p.nav_graph_draft.edges.filter(
+                (e) =>
+                  !p.nav_graph_draft.nodes.some(
+                    (n) => (n.id === e.from_node_id || n.id === e.to_node_id) && n.floor_id === targetFloor.id
+                  )
+              ),
+              ...navGraphDraft.edges,
+            ],
+          },
+        };
+      });
 
-              try {
-                // Attempt live Python geometry worker (ezdxf / svgelements / pdfplumber / OpenCV / Shapely / NetworkX).
-                let parsed: {
-                  floor: typeof targetFloor;
-                  issues: typeof activeProject.draft.verification_issues;
-                  navGraph?: typeof activeProject.nav_graph_draft;
-                  adapterId?: string;
-                };
-                let usedWorker = false;
-                try {
-                  const form = new FormData();
-                  form.append("file", file);
-                  form.append("facility_id", activeProject.id);
-                  form.append("building_id", activeProject.draft.buildings[0].id);
-                  form.append("floor_id", targetFloor.id);
-                  form.append("floor_index", String(targetFloor.floor_index));
-                  form.append("floor_label", targetFloor.floor_label);
-                  form.append("source_id", sourceId);
-                  const resp = await fetch("http://127.0.0.1:8000/api/v1/process-floorplan", {
-                    method: "POST",
-                    body: form,
-                  });
-                  if (resp.ok) {
-                    const data = await resp.json();
-                    parsed = {
-                      floor: data.floor_draft,
-                      issues: data.verification_issues,
-                      navGraph: data.nav_graph_draft,
-                      adapterId: data.adapter_id,
-                    };
-                    usedWorker = true;
-                  } else {
-                    throw new Error(`Worker HTTP ${resp.status}`);
-                  }
-                } catch {
-                  // Graceful fallback when Python worker isn't running locally.
-                  const local =
-                    validation.detectedFormat === "svg" && previewText
-                      ? parseSvgFloorPlan(previewText, targetFloor.id, targetFloor.floor_index, targetFloor.floor_label, sourceId)
-                      : validation.detectedFormat === "dxf" && previewText
-                        ? parseDxfFloorPlan(previewText, targetFloor.id, targetFloor.floor_index, targetFloor.floor_label, sourceId)
-                        : createPendingFloorDraft(validation.detectedFormat!, targetFloor.id, targetFloor.floor_index, targetFloor.floor_label, file.name);
-                  parsed = { floor: local.floor, issues: local.issues };
-                }
-
-                updateActiveProject((p) => {
-                  const updatedFloors = p.draft.buildings[0].floors.map((f) =>
-                    f.id === targetFloor.id ? parsed.floor : f
-                  );
-                  const remainingIssues = p.draft.verification_issues.filter(
-                    (iss) => iss.floor_id !== targetFloor.id
-                  );
-                  return {
-                    ...p,
-                    updated_at: new Date().toISOString(),
-                    draft: {
-                      ...p.draft,
-                      provenance_sources: [
-                        ...p.draft.provenance_sources,
-                        {
-                          source_id: sourceId,
-                          filename: file.name,
-                          format: validation.detectedFormat!,
-                          sha256: sha,
-                          uploaded_at: now,
-                        },
-                      ],
-                      buildings: [
-                        { ...p.draft.buildings[0], floors: updatedFloors },
-                        ...p.draft.buildings.slice(1),
-                      ],
-                      verification_issues: [...remainingIssues, ...parsed.issues],
-                    },
-                    nav_graph_draft: parsed.navGraph
-                      ? {
-                          ...p.nav_graph_draft,
-                          nodes: [
-                            ...p.nav_graph_draft.nodes.filter((n) => n.floor_id !== targetFloor.id),
-                            ...parsed.navGraph.nodes,
-                          ],
-                          edges: [
-                            ...p.nav_graph_draft.edges.filter(
-                              (e) =>
-                                !p.nav_graph_draft.nodes.some(
-                                  (n) => (n.id === e.from_node_id || n.id === e.to_node_id) && n.floor_id === targetFloor.id
-                                )
-                            ),
-                            ...parsed.navGraph.edges,
-                          ],
-                        }
-                      : p.nav_graph_draft,
-                  };
-                });
-
-                appendJobTransition(
-                  jobId,
-                  "completed",
-                  100,
-                  `${usedWorker ? `Python worker (${parsed.adapterId})` : "Local fallback parser"}: ${parsed.floor.walls.length} walls, ${parsed.floor.spaces.length} spaces, ${parsed.issues.length} issue(s) flagged.`,
-                  parsed.adapterId ? { adapter_id: parsed.adapterId } : {}
-                );
-              } catch (err) {
-                const msg = err instanceof Error ? err.message : "Parsing failed.";
-                appendJobTransition(jobId, "failed_terminal", 40, msg, {
-                  error: { code: "PARSE_ERROR", message: msg, retryable: false, stage: "parse" },
-                });
-              }
-            }, 250);
-          }, 250);
-        }, 250);
-      }, 220);
-    }, 180);
+      appendJobTransition(
+        jobId,
+        "completed",
+        100,
+        `Worker (${data.adapter_id}): ${floorDraft.walls.length} walls, ${floorDraft.spaces.length} spaces, ${issuesDraft.length} issue(s) flagged.`,
+        { adapter_id: String(data.adapter_id ?? "") }
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === "AbortError"
+          ? "Worker request timed out after 35s."
+          : err instanceof Error
+            ? `Worker unreachable: ${err.message}`
+            : "Worker request failed.";
+      appendJobTransition(jobId, "failed_retryable", 20, msg, {
+        error: { code: "WORKER_ERROR", message: msg, retryable: true, stage: "parse" },
+      });
+    }
   };
 
   const handleToggleSpaceVerified = (floorId: string, spaceId: string) => {
@@ -519,16 +552,21 @@ export function App() {
     });
   };
 
+  // Issues may NEVER be silently dismissed — only re-validated against real underlying state.
   const handleResolveIssue = (issueId: string) => {
     if (!activeProject || !user) return;
+    const iss = activeProject.draft.verification_issues.find((i) => i.id === issueId);
+    if (!iss) return;
+    if (iss.severity === "blocking") {
+      setPublishMessage(
+        `Cannot dismiss blocking issue [${iss.code}]: fix the underlying geometry, scale, doorway, or accessibility defect first.`
+      );
+      return;
+    }
     updateActiveProject((p) => ({
       ...p,
-      draft: {
-        ...p.draft,
-        verification_issues: p.draft.verification_issues.filter((i) => i.id !== issueId),
-      },
       history: [
-        { id: `h_${Date.now()}`, timestamp: new Date().toISOString(), actor: user.name, summary: `Resolved verification issue ${issueId}.` },
+        { id: `h_${Date.now()}`, timestamp: new Date().toISOString(), actor: user.name, summary: `Acknowledged warning ${issueId} (condition preserved).` },
         ...p.history,
       ],
     }));
@@ -564,6 +602,14 @@ export function App() {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  if (!authReady) {
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--text-subtle)" }}>
+        Verifying session…
+      </div>
+    );
+  }
 
   if (!user) {
     return <AuthScreen onAuthenticate={handleLogin} />;
@@ -665,6 +711,11 @@ export function App() {
 
         <main className="content" ref={contentScrollRef}>
           <div ref={contentInnerRef}>
+          {syncError && (
+            <div className="notice notice-warning" style={{ marginBottom: 14 }}>
+              {syncError}
+            </div>
+          )}
           {/* New Project Form */}
           {showNewProj && (
             <form className="card" onSubmit={handleCreateProject} style={{ marginBottom: 20, maxWidth: 560 }}>
@@ -1010,17 +1061,25 @@ export function App() {
                     </button>
                   </div>
                 </div>
-                <HospitalViewer25D
-                  facility={activeProject.draft}
-                  navGraph={activeProject.nav_graph_draft}
-                  activeFloorId={activeFloorId}
-                  viewMode={viewMode}
-                  autoRotate={autoRotate}
-                  resetSignal={resetSignal}
-                  route={computedRoute}
-                  selectedSpaceId={selectedSpaceId}
-                  onSelectSpace={setSelectedSpaceId}
-                />
+                <Suspense
+                  fallback={
+                    <div style={{ flex: 1, display: "grid", placeItems: "center", color: "var(--text-subtle)" }}>
+                      Loading 2.5D renderer…
+                    </div>
+                  }
+                >
+                  <HospitalViewer25D
+                    facility={activeProject.draft}
+                    navGraph={activeProject.nav_graph_draft}
+                    activeFloorId={activeFloorId}
+                    viewMode={viewMode}
+                    autoRotate={autoRotate}
+                    resetSignal={resetSignal}
+                    route={computedRoute}
+                    selectedSpaceId={selectedSpaceId}
+                    onSelectSpace={setSelectedSpaceId}
+                  />
+                </Suspense>
               </div>
 
               <aside className="inspector">

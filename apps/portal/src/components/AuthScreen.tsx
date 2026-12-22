@@ -51,7 +51,7 @@ export function AuthScreen({ onAuthenticate }: Props) {
 
     try {
       const cred = isRegister
-        ? await registerWithFirebase(cleanEmail, password, defaultName)
+        ? await registerWithFirebase(cleanEmail, password, defaultName, hospital.trim())
         : await signInWithFirebase(cleanEmail, password);
       onAuthenticate({
         id: cred.user.uid,

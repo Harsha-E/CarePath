@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import type { Floor, VerificationIssue } from "../../../../contracts/ts/index.ts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Floor, Space, VerificationIssue } from "../../../../contracts/ts/index.ts";
 
 interface Props {
   floor: Floor;
@@ -8,138 +8,414 @@ interface Props {
   onSelectSpace: (id: string | null) => void;
 }
 
+const SPACE_STYLE: Record<Space["type"], { fill: string; stroke: string }> = {
+  lobby: { fill: "#f4f8fc", stroke: "#8fb3c9" },
+  corridor: { fill: "#f8fbfd", stroke: "#a8c1d4" },
+  room: { fill: "#eef4fa", stroke: "#9ab3c9" },
+  waiting: { fill: "#eff5fb", stroke: "#97b4cc" },
+  elevator_shaft: { fill: "#d8f5ef", stroke: "#28b5a8" },
+  stairwell: { fill: "#ffefd9", stroke: "#f3981a" },
+  ramp: { fill: "#dff0fb", stroke: "#3b82f6" },
+  restroom: { fill: "#e4f4f7", stroke: "#38a3b8" },
+  restricted: { fill: "#fdeaea", stroke: "#dc6560" },
+  outdoor: { fill: "#e4f5e9", stroke: "#4aa66c" },
+  service: { fill: "#edf2f7", stroke: "#95a7bc" },
+};
+
+function polyBounds(ring: Array<[number, number]>) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of ring) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  return { w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY), cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+}
+
+/** Split long labels cleanly into up to 2 lines so shafts never overlap neighbors. */
+function fitLabel(name: string, maxW: number, maxH: number): { lines: string[]; fontSize: number } {
+  const words = name.trim().split(/\s+/);
+  let lines: string[] = [name.trim()];
+  if (name.length > 9 && words.length >= 2 && maxW < 7.5) {
+    const mid = Math.ceil(words.length / 2);
+    lines = [words.slice(0, mid).join(" "), words.slice(mid).join(" ")];
+  }
+  const longest = Math.max(...lines.map((l) => l.length), 1);
+  const byWidth = (maxW * 0.8) / (longest * 0.56);
+  const byHeight = (maxH * 0.55) / (lines.length * 1.25);
+  const fontSize = Math.max(0.32, Math.min(0.68, byWidth, byHeight));
+  return { lines, fontSize };
+}
+
 export function FloorEditor2D({ floor, issues, selectedSpaceId, onSelectSpace }: Props) {
-  const viewBox = useMemo(() => {
-    const pad = 2.5;
-    const minX = floor.bounds_m.min_x - pad;
-    const minY = -floor.bounds_m.max_y - pad;
+  const svgRef = useRef<SVGSVGElement>(null);
+
+  const baseBox = useMemo(() => {
+    const pad = 2.6;
+    const x = floor.bounds_m.min_x - pad;
+    const y = -floor.bounds_m.max_y - pad;
     const w = Math.max(8, floor.bounds_m.max_x - floor.bounds_m.min_x + pad * 2);
     const h = Math.max(8, floor.bounds_m.max_y - floor.bounds_m.min_y + pad * 2);
-    return `${minX} ${minY} ${w} ${h}`;
-  }, [floor]);
+    return { x, y, w, h };
+  }, [floor.id, floor.bounds_m.min_x, floor.bounds_m.min_y, floor.bounds_m.max_x, floor.bounds_m.max_y]);
+
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [isPanning, setIsPanning] = useState(false);
+  const dragRef = useRef<{ startClientX: number; startClientY: number; startPanX: number; startPanY: number } | null>(null);
+
+  // Reset camera smoothly when switching floors
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
+  }, [floor.id]);
+
+  const viewW = baseBox.w / zoom;
+  const viewH = baseBox.h / zoom;
+  const viewX = baseBox.x + (baseBox.w - viewW) / 2 + pan.x;
+  const viewY = baseBox.y + (baseBox.h - viewH) / 2 + pan.y;
+
+  const clientDeltaToWorld = useCallback(
+    (dxPx: number, dyPx: number) => {
+      const rect = svgRef.current?.getBoundingClientRect();
+      if (!rect || rect.width === 0 || rect.height === 0) return { dx: 0, dy: 0 };
+      const scale = Math.max(viewW / rect.width, viewH / rect.height);
+      return { dx: dxPx * scale, dy: dyPx * scale };
+    },
+    [viewW, viewH]
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    // Middle-wheel hold (button === 1) or Alt + primary button for smooth pan
+    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setIsPanning(true);
+      dragRef.current = {
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+      };
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragRef.current) return;
+    e.preventDefault();
+    const { dx, dy } = clientDeltaToWorld(
+      e.clientX - dragRef.current.startClientX,
+      e.clientY - dragRef.current.startClientY
+    );
+    setPan({
+      x: dragRef.current.startPanX - dx,
+      y: dragRef.current.startPanY - dy,
+    });
+  };
+
+  const stopPan = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setIsPanning(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if already released
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    setZoom((z) => Math.max(0.45, Math.min(4.5, Number((z * factor).toFixed(3)))));
+  };
 
   const floorIssues = issues.filter((i) => i.floor_id === floor.id);
+  const patternId = `grid2d_${floor.id}`;
+  const majorId = `grid2d_major_${floor.id}`;
 
   return (
-    <svg
-      viewBox={viewBox}
-      style={{ width: "100%", height: "100%", background: "#f8fafc" }}
-      onClick={() => onSelectSpace(null)}
+    <div
+      style={{
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        background: "#edf2f7",
+        borderRadius: 22,
+        overflow: "hidden",
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
     >
-      {/* Subtle architectural coordinate grid */}
-      <defs>
-        <pattern id="grid2d" width="2" height="2" patternUnits="userSpaceOnUse">
-          <path d="M 2 0 L 0 0 0 2" fill="none" stroke="#e2e8f0" strokeWidth="0.06" />
-        </pattern>
-      </defs>
-      <rect
-        x={floor.bounds_m.min_x - 20}
-        y={-floor.bounds_m.max_y - 20}
-        width={floor.bounds_m.max_x - floor.bounds_m.min_x + 40}
-        height={floor.bounds_m.max_y - floor.bounds_m.min_y + 40}
-        fill="url(#grid2d)"
-      />
+      <svg
+        ref={svgRef}
+        viewBox={`${viewX} ${viewY} ${viewW} ${viewH}`}
+        style={{
+          width: "100%",
+          height: "100%",
+          display: "block",
+          cursor: isPanning ? "grabbing" : "default",
+          userSelect: "none",
+          touchAction: "none",
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={stopPan}
+        onPointerCancel={stopPan}
+        onWheel={handleWheel}
+        onClick={() => {
+          if (!isPanning) onSelectSpace(null);
+        }}
+      >
+        <defs>
+          <pattern id={patternId} width="1" height="1" patternUnits="userSpaceOnUse">
+            <path d="M 1 0 L 0 0 0 1" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="0.03" />
+          </pattern>
+          <pattern id={majorId} width="4" height="4" patternUnits="userSpaceOnUse">
+            <rect width="4" height="4" fill={`url(#${patternId})`} />
+            <path d="M 4 0 L 0 0 0 4" fill="none" stroke="rgba(100,116,139,0.24)" strokeWidth="0.055" />
+          </pattern>
+          <filter id="wallShadow" x="-10%" y="-10%" width="125%" height="125%">
+            <feDropShadow dx="0.12" dy="0.16" stdDeviation="0.16" floodColor="#1e2738" floodOpacity="0.16" />
+          </filter>
+        </defs>
 
-      {/* Spaces (invert Y for SVG screen coordinates so +Y points North/Up) */}
-      {floor.spaces.map((space) => {
-        const pts = (space.polygon[0] ?? []).map(([x, y]) => `${x},${-y}`).join(" ");
-        const selected = space.id === selectedSpaceId;
-        const fill = selected
-          ? "#bfdbfe"
-          : space.type === "corridor"
-            ? "#f1f5f9"
-            : space.type === "elevator_shaft"
-              ? "#ccfbf1"
-              : space.type === "stairwell"
-                ? "#fef3c7"
-                : "#e2e8f0";
-        return (
-          <g
-            key={space.id}
-            style={{ cursor: "pointer" }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectSpace(space.id);
-            }}
-          >
-            <polygon
-              points={pts}
-              fill={fill}
-              stroke={selected ? "#2563eb" : space.accessibility.verified ? "#0f766e" : "#b45309"}
-              strokeWidth={selected ? 0.22 : 0.1}
+        {/* Infinite-feel architectural blueprint grid */}
+        <rect
+          x={baseBox.x - 80}
+          y={baseBox.y - 80}
+          width={baseBox.w + 160}
+          height={baseBox.h + 160}
+          fill={`url(#${majorId})`}
+        />
+
+        {/* Floor slab soft shadow backdrop */}
+        <rect
+          x={floor.bounds_m.min_x - 0.15}
+          y={-floor.bounds_m.max_y - 0.15}
+          width={floor.bounds_m.max_x - floor.bounds_m.min_x + 0.3}
+          height={floor.bounds_m.max_y - floor.bounds_m.min_y + 0.3}
+          rx={0.28}
+          fill="#ffffff"
+          filter="url(#wallShadow)"
+        />
+
+        {/* Spaces */}
+        {floor.spaces.map((space) => {
+          const ring = space.polygon[0] ?? [];
+          const pts = ring.map(([x, y]) => `${x},${-y}`).join(" ");
+          const selected = space.id === selectedSpaceId;
+          const palette = SPACE_STYLE[space.type] ?? SPACE_STYLE.room;
+          const b = polyBounds(ring);
+          const { lines, fontSize } = fitLabel(space.name, b.w, b.h);
+          const lineStep = fontSize * 1.18;
+          const startY = -space.label_point[1] - ((lines.length - 1) * lineStep) / 2;
+
+          return (
+            <g
+              key={space.id}
+              style={{ cursor: isPanning ? "grabbing" : "pointer" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectSpace(space.id);
+              }}
+            >
+              <polygon
+                points={pts}
+                fill={selected ? "#c7f2ec" : palette.fill}
+                stroke={selected ? "#1f9b8f" : palette.stroke}
+                strokeWidth={selected ? 0.18 : 0.08}
+                strokeLinejoin="round"
+              />
+
+              {/* Subtle stair tread marks for stairwells */}
+              {space.type === "stairwell" &&
+                [0.25, 0.42, 0.58, 0.75].map((t) => (
+                  <line
+                    key={t}
+                    x1={b.cx - b.w * 0.32}
+                    y1={-(b.cy - b.h * 0.36 + t * b.h * 0.72)}
+                    x2={b.cx + b.w * 0.32}
+                    y2={-(b.cy - b.h * 0.36 + t * b.h * 0.72)}
+                    stroke="rgba(243,152,26,0.34)"
+                    strokeWidth={0.07}
+                  />
+                ))}
+
+              {/* Wrapped, proportionally scaled non-overlapping labels */}
+              <text
+                x={space.label_point[0]}
+                y={startY}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fontSize={fontSize}
+                fontWeight="700"
+                fontFamily="Plus Jakarta Sans, DM Sans, sans-serif"
+                fill="#1e2738"
+                stroke="#ffffff"
+                strokeWidth={fontSize * 0.22}
+                paintOrder="stroke"
+                strokeLinejoin="round"
+              >
+                {lines.map((line, i) => (
+                  <tspan key={i} x={space.label_point[0]} dy={i === 0 ? 0 : lineStep}>
+                    {line}
+                  </tspan>
+                ))}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Architectural Walls */}
+        <g strokeLinecap="round" strokeLinejoin="round">
+          {floor.walls.map((wall) =>
+            wall.centerline.slice(0, -1).map((p1, idx) => {
+              const p2 = wall.centerline[idx + 1];
+              return (
+                <line
+                  key={`${wall.id}_${idx}`}
+                  x1={p1[0]}
+                  y1={-p1[1]}
+                  x2={p2[0]}
+                  y2={-p2[1]}
+                  stroke={wall.is_exterior ? "#334358" : "#6b7e96"}
+                  strokeWidth={Math.max(wall.is_exterior ? 0.24 : 0.14, wall.thickness_m)}
+                />
+              );
+            })
+          )}
+        </g>
+
+        {/* Crisp Openings / Door Symbols */}
+        {floor.openings.map((opn) => {
+          const isAccessible = opn.accessibility.wheelchair_accessible;
+          const color = isAccessible ? "#28b5a8" : "#f3981a";
+          const half = Math.max(0.32, opn.width_m / 2);
+          return (
+            <g
+              key={opn.id}
+              transform={`translate(${opn.center[0]}, ${-opn.center[1]}) rotate(${opn.angle_deg - 90})`}
+            >
+              <line x1={-half} y1={0} x2={half} y2={0} stroke="#ffffff" strokeWidth={0.28} />
+              <line x1={-half} y1={0} x2={half} y2={0} stroke={color} strokeWidth={0.14} strokeLinecap="round" />
+              <path
+                d={`M ${-half} 0 A ${opn.width_m * 0.72} ${opn.width_m * 0.72} 0 0 1 ${-half + opn.width_m * 0.72} ${-opn.width_m * 0.72}`}
+                fill={color}
+                fillOpacity={0.14}
+                stroke={color}
+                strokeWidth={0.07}
+                strokeDasharray="0.16 0.12"
+              />
+            </g>
+          );
+        })}
+
+        {/* Flagged Verification Issues */}
+        {floorIssues.map((iss) => (
+          <g key={iss.id}>
+            <circle
+              cx={iss.location[0]}
+              cy={-iss.location[1]}
+              r={0.48}
+              fill={iss.severity === "blocking" ? "#fde8e7" : "#fef2dd"}
+              stroke={iss.severity === "blocking" ? "#e25d58" : "#f3981a"}
+              strokeWidth={0.11}
             />
             <text
-              x={space.label_point[0]}
-              y={-space.label_point[1]}
+              x={iss.location[0]}
+              y={-iss.location[1]}
               textAnchor="middle"
               dominantBaseline="middle"
-              fontSize="0.72"
-              fontWeight="600"
-              fill="#0f172a"
+              fontSize="0.56"
+              fontWeight="800"
+              fill={iss.severity === "blocking" ? "#b91c1c" : "#9c5606"}
             >
-              {space.name}
+              !
             </text>
           </g>
-        );
-      })}
+        ))}
+      </svg>
 
-      {/* Walls */}
-      {floor.walls.map((wall) =>
-        wall.centerline.slice(0, -1).map((p1, idx) => {
-          const p2 = wall.centerline[idx + 1];
-          return (
-            <line
-              key={`${wall.id}_${idx}`}
-              x1={p1[0]}
-              y1={-p1[1]}
-              x2={p2[0]}
-              y2={-p2[1]}
-              stroke={wall.is_exterior ? "#1e293b" : "#475569"}
-              strokeWidth={Math.max(0.18, wall.thickness_m)}
-              strokeLinecap="square"
-            />
-          );
-        })
-      )}
+      {/* Bottom-left subtle compass + pan hint */}
+      <div
+        style={{
+          position: "absolute",
+          left: 14,
+          bottom: 14,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "6px 12px",
+          borderRadius: 9999,
+          background: "rgba(255,255,255,0.72)",
+          border: "1px solid rgba(255,255,255,0.9)",
+          backdropFilter: "blur(12px)",
+          fontSize: 11.5,
+          fontWeight: 600,
+          color: "#4c5b75",
+          pointerEvents: "none",
+        }}
+      >
+        <span style={{ color: "#28b5a8", fontWeight: 800 }}>↑ N</span>
+        <span>Hold mid-wheel to pan · Scroll to zoom</span>
+      </div>
 
-      {/* Openings / Doors */}
-      {floor.openings.map((opn) => (
-        <circle
-          key={opn.id}
-          cx={opn.center[0]}
-          cy={-opn.center[1]}
-          r={opn.width_m / 2}
-          fill={opn.accessibility.wheelchair_accessible ? "#10b981" : "#f59e0b"}
-          fillOpacity={0.35}
-          stroke={opn.accessibility.wheelchair_accessible ? "#047857" : "#b45309"}
-          strokeWidth={0.12}
-        />
-      ))}
-
-      {/* Flagged verification issues */}
-      {floorIssues.map((iss) => (
-        <g key={iss.id}>
-          <circle
-            cx={iss.location[0]}
-            cy={-iss.location[1]}
-            r={0.55}
-            fill={iss.severity === "blocking" ? "#fee2e2" : "#fef3c7"}
-            stroke={iss.severity === "blocking" ? "#dc2626" : "#d97706"}
-            strokeWidth={0.14}
-          />
-          <text
-            x={iss.location[0]}
-            y={-iss.location[1]}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fontSize="0.65"
-            fontWeight="700"
-            fill={iss.severity === "blocking" ? "#b91c1c" : "#b45309"}
-          >
-            !
-          </text>
-        </g>
-      ))}
-    </svg>
+      {/* Bottom-right tactile zoom & reset pill */}
+      <div
+        style={{
+          position: "absolute",
+          right: 14,
+          bottom: 14,
+          display: "flex",
+          alignItems: "center",
+          gap: 4,
+          padding: 4,
+          borderRadius: 9999,
+          background: "rgba(255,255,255,0.78)",
+          border: "1px solid rgba(255,255,255,0.92)",
+          backdropFilter: "blur(12px)",
+          boxShadow: "0 8px 20px -6px rgba(30,39,56,0.14)",
+        }}
+      >
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ minWidth: 30, padding: "4px 8px", borderRadius: 9999, border: 0 }}
+          onClick={() => setZoom((z) => Math.max(0.45, Number((z / 1.18).toFixed(2))))}
+          aria-label="Zoom out"
+        >
+          −
+        </button>
+        <span className="mono" style={{ fontSize: 11.5, minWidth: 42, textAlign: "center", color: "#1e2738", fontWeight: 700 }}>
+          {Math.round(zoom * 100)}%
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ minWidth: 30, padding: "4px 8px", borderRadius: 9999, border: 0 }}
+          onClick={() => setZoom((z) => Math.min(4.5, Number((z * 1.18).toFixed(2))))}
+          aria-label="Zoom in"
+        >
+          +
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ padding: "4px 10px", borderRadius: 9999, border: 0, fontSize: 11.5 }}
+          onClick={() => {
+            setZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+        >
+          Reset
+        </button>
+      </div>
+    </div>
   );
 }

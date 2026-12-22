@@ -9,6 +9,7 @@ import type {
   SearchIndex,
 } from "../../../../contracts/ts/index.ts";
 import { sha256HexBrowser } from "./jobStateMachine.ts";
+import { validateFacilityForPublish } from "./publishValidator.ts";
 import { createDemoHospitalProject } from "./sampleHospital.ts";
 import type { AuthUser, HospitalProject, PublishedSnapshot } from "./types.ts";
 
@@ -177,41 +178,32 @@ export function createEmptyProject(
 }
 
 export function getPublishBlockers(project: HospitalProject): string[] {
-  const blockers: string[] = [];
-  for (const iss of project.draft.verification_issues) {
-    if (iss.severity === "blocking") {
-      blockers.push(`[${iss.code}] ${iss.message}`);
-    }
-  }
-  const hasSpaces = project.draft.buildings.some((b) =>
-    b.floors.some((f) => f.spaces.length > 0 || f.walls.length > 0)
-  );
-  if (!hasSpaces) {
-    blockers.push("At least one floor must contain extracted or authored walls/spaces.");
-  }
-  if (project.nav_graph_draft.nodes.length === 0) {
-    blockers.push("Navigation graph must contain at least one node.");
-  }
-  for (const a of project.qr_anchors_draft.anchors) {
-    if (!a.verified) {
-      blockers.push(`QR anchor ${a.short_code} is unverified.`);
-    }
-  }
-  return blockers;
+  return validateFacilityForPublish(
+    project.tenant_id,
+    project.draft,
+    project.nav_graph_draft,
+    project.qr_anchors_draft
+  ).blockers;
 }
 
 export async function publishProjectSnapshot(
   project: HospitalProject,
   actorName: string
 ): Promise<PublishedSnapshot> {
-  const blockers = getPublishBlockers(project);
-  if (blockers.length > 0) {
-    throw new Error(`Publish gate blocked: ${blockers[0]}`);
+  const now = new Date().toISOString();
+  const report = validateFacilityForPublish(
+    project.tenant_id,
+    project.draft,
+    project.nav_graph_draft,
+    project.qr_anchors_draft,
+    now
+  );
+  if (!report.isValid) {
+    throw new Error(`Publish gate blocked (${report.blockers.length} error(s)): ${report.blockers[0]}`);
   }
 
   const nextNum = project.published.length + 1;
   const versionId = `ver_${String(nextNum).padStart(4, "0")}`;
-  const now = new Date().toISOString();
 
   const facility: FacilityModel = {
     ...structuredClone(project.draft),
@@ -219,15 +211,11 @@ export async function publishProjectSnapshot(
     status: "published",
     updated_at: now,
   };
+  // Preserve the EXACT independently computed validation summary — never force is_valid=true.
   const navGraph = {
     ...structuredClone(project.nav_graph_draft),
     version_id: versionId,
-    validation: {
-      ...project.nav_graph_draft.validation,
-      is_valid: true,
-      blocking_errors: 0,
-      validated_at: now,
-    },
+    validation: report.navValidation,
   };
   const qrAnchors = {
     ...structuredClone(project.qr_anchors_draft),

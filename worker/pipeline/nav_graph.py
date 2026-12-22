@@ -1,4 +1,11 @@
-"""Navigation graph synthesis & validation using NetworkX."""
+"""Navigation graph synthesis & validation using NetworkX.
+
+Safety guarantees:
+- Shared walls are NOT proof of a doorway — no routable edge is invented from shared borders.
+- Routable edges are created ONLY from explicit Opening records (`floor.openings`).
+- Shared wall borders without openings emit UNVERIFIED_DOOR warning issues for human review.
+- wheelchair_accessible and stretcher_accessible remain independent booleans (never auto-coupled).
+"""
 
 from __future__ import annotations
 
@@ -35,15 +42,12 @@ def build_nav_graph(
     floor: Floor,
     existing_issues: list[VerificationIssue],
 ) -> tuple[NavigationGraph, list[VerificationIssue]]:
-    """Build an initial draft NavigationGraph from extracted spaces using NetworkX.
-
-    Candidate edges across shared boundaries are marked `verified=False` and flagged
-    so human staff explicitly confirm doorways and accessibility before publishing.
-    """
+    """Build an initial draft NavigationGraph strictly from explicit openings."""
     issues = list(existing_issues)
     g = nx.Graph()
     nodes: list[NavNode] = []
     edges: list[NavEdge] = []
+    space_to_node: dict[str, NavNode] = {}
     polys: dict[str, Polygon] = {}
 
     for idx, sp in enumerate(floor.spaces):
@@ -74,11 +78,11 @@ def build_nav_graph(
             verified=False,
         )
         nodes.append(node)
+        space_to_node[sp.id] = node
         g.add_node(node_id, node=node)
         if sp.polygon and len(sp.polygon[0]) >= 4:
-            polys[node_id] = Polygon(sp.polygon[0])
+            polys[sp.id] = Polygon(sp.polygon[0], sp.holes or [])
 
-    # Fallback entrance node if no navigable spaces were polygonized yet.
     if not nodes:
         cx = round((floor.bounds_m.min_x + floor.bounds_m.max_x) / 2.0, 3)
         cy = round((floor.bounds_m.min_y + floor.bounds_m.max_y) / 2.0, 3)
@@ -97,45 +101,77 @@ def build_nav_graph(
         nodes.append(fallback)
         g.add_node(fallback.id, node=fallback)
 
-    # Detect touching/adjacent space pairs using Shapely + add unverified candidate edges in NetworkX.
+    # 1. Create edges strictly from explicit openings (never from shared walls alone).
     edge_idx = 1
-    node_ids = list(polys.keys())
-    for i in range(len(node_ids)):
-        for j in range(i + 1, len(node_ids)):
-            a_id, b_id = node_ids[i], node_ids[j]
-            pa, pb = polys[a_id], polys[b_id]
-            # Touching boundary segment length > 0.4 m indicates shared wall/possible doorway.
-            inter = pa.boundary.intersection(pb.boundary)
+    connected_pairs: set[tuple[str, str]] = set()
+    for opn in floor.openings:
+        sp_a, sp_b = opn.connects_space_ids
+        na = space_to_node.get(sp_a)
+        nb = space_to_node.get(sp_b)
+        if not na or not nb or na.id == nb.id:
+            continue
+        pair_key = (na.id, nb.id) if na.id < nb.id else (nb.id, na.id)
+        if pair_key in connected_pairs:
+            continue
+        connected_pairs.add(pair_key)
+
+        dist = round(max(0.1, math.hypot(nb.x - na.x, nb.y - na.y)), 3)
+        opn_verified = opn.provenance.status == "verified"
+        acc_verified = opn.accessibility.verified
+        wheelchair_ok = opn.accessibility.wheelchair_accessible and acc_verified
+        stretcher_ok = opn.accessibility.stretcher_accessible and acc_verified
+
+        ed = NavEdge(
+            id=f"ed_{floor.floor_index}_{edge_idx}",
+            from_node_id=na.id,
+            to_node_id=nb.id,
+            bidirectional=True,
+            distance_m=dist,
+            estimated_time_s=round(dist / 1.2, 2),
+            mode="walk",
+            clear_width_m=round(opn.width_m, 3),
+            heading_deg=_heading_deg(na.x, na.y, nb.x, nb.y),
+            accessibility=NavEdgeAccessibility(
+                wheelchair_accessible=wheelchair_ok,
+                stretcher_accessible=stretcher_ok,
+                step_free=wheelchair_ok,
+                staff_only=opn.staff_only,
+                verified=acc_verified,
+            ),
+            vertical_connector_id=None,
+            instruction_template=f"Pass through {opn.kind.replace('_', ' ')} from {na.label} to {nb.label}.",
+            verified=opn_verified,
+        )
+        edges.append(ed)
+        edge_idx += 1
+        if opn_verified:
+            g.add_edge(na.id, nb.id, weight=dist)
+
+    # 2. Flag touching boundaries WITHOUT an opening as UNVERIFIED_DOOR warnings (NOT edges!).
+    sp_ids = list(polys.keys())
+    for i in range(len(sp_ids)):
+        for j in range(i + 1, len(sp_ids)):
+            sa, sb = sp_ids[i], sp_ids[j]
+            na, nb = space_to_node.get(sa), space_to_node.get(sb)
+            if not na or not nb:
+                continue
+            pair_key = (na.id, nb.id) if na.id < nb.id else (nb.id, na.id)
+            if pair_key in connected_pairs:
+                continue
+            inter = polys[sa].boundary.intersection(polys[sb].boundary)
             if inter.length >= 0.4:
-                na = g.nodes[a_id]["node"]
-                nb = g.nodes[b_id]["node"]
-                dist = round(max(0.1, math.hypot(nb.x - na.x, nb.y - na.y)), 3)
-                ed_id = f"ed_{floor.floor_index}_{edge_idx}"
-                edge_idx += 1
-                edges.append(
-                    NavEdge(
-                        id=ed_id,
-                        from_node_id=a_id,
-                        to_node_id=b_id,
-                        bidirectional=True,
-                        distance_m=dist,
-                        estimated_time_s=round(dist / 1.2, 2),
-                        mode="walk",
-                        clear_width_m=1.2,
-                        heading_deg=_heading_deg(na.x, na.y, nb.x, nb.y),
-                        accessibility=NavEdgeAccessibility(
-                            wheelchair_accessible=False,
-                            stretcher_accessible=False,
-                            step_free=False,
-                            staff_only=False,
-                            verified=False,
-                        ),
-                        vertical_connector_id=None,
-                        instruction_template=f"Proceed from {na.label} to {nb.label} (unverified doorway).",
-                        verified=False,
+                rep = inter.representative_point()
+                issues.append(
+                    VerificationIssue(
+                        id=f"iss_door_{floor.id}_{i + 1}_{j + 1}",
+                        severity="warning",
+                        code="UNVERIFIED_DOOR",
+                        floor_id=floor.id,
+                        entity_ref=VerificationEntityRef(kind="floor", id=floor.id),
+                        location=(round(rep.x, 3), round(rep.y, 3)),
+                        message=f"'{na.label}' and '{nb.label}' share a wall ({round(inter.length, 2)} m) with no verified doorway. No route edge was created.",
                     )
                 )
-                g.add_edge(a_id, b_id, weight=dist)
 
     components = nx.number_connected_components(g) if len(g.nodes) > 0 else 1
     blocking = sum(1 for iss in issues if iss.severity == "blocking")
@@ -149,7 +185,7 @@ def build_nav_graph(
                 floor_id=floor.id,
                 entity_ref=VerificationEntityRef(kind="floor", id=floor.id),
                 location=(nodes[0].x, nodes[0].y),
-                message=f"Navigation graph has {components} disconnected components — verify doorways between spaces.",
+                message=f"Verified navigation graph has {components} disconnected components — add and verify doorways between spaces.",
             )
         )
 

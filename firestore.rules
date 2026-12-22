@@ -1,0 +1,74 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasTenantClaim(tenantId) {
+      return isSignedIn() && request.auth.token.tenant_id == tenantId;
+    }
+
+    function membershipDoc(tenantId) {
+      return get(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid));
+    }
+
+    function isTenantMember(tenantId) {
+      return hasTenantClaim(tenantId) ||
+        (isSignedIn() && exists(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid)));
+    }
+
+    function hasRole(tenantId, allowedRoles) {
+      return (hasTenantClaim(tenantId) && request.auth.token.role in allowedRoles) ||
+        (isSignedIn() &&
+          exists(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid)) &&
+          membershipDoc(tenantId).data.role in allowedRoles);
+    }
+
+    // Tenant membership records are readable only by the member or tenant admins.
+    // Self-escalation to 'admin' is strictly forbidden.
+    match /tenants/{tenantId}/members/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || hasRole(tenantId, ['admin']));
+      allow create, update, delete: if hasRole(tenantId, ['admin']);
+    }
+
+    // User profile lookup doc (stores assigned tenant_id & role, written only by server/admin).
+    match /users/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow create: if isSignedIn() &&
+        request.auth.uid == uid &&
+        request.resource.data.role == 'editor' &&
+        !('admin' in [request.resource.data.role]);
+      allow update: if isSignedIn() &&
+        request.auth.uid == uid &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.tenant_id == resource.data.tenant_id;
+      allow delete: if false;
+    }
+
+    // Hospital draft projects: tenant-isolated, immutable tenant_id & id on update.
+    match /tenants/{tenantId}/projects/{projectId} {
+      allow read: if isTenantMember(tenantId);
+      allow create: if hasRole(tenantId, ['admin', 'editor']) &&
+        request.resource.data.tenant_id == tenantId &&
+        request.resource.data.id == projectId;
+      allow update: if hasRole(tenantId, ['admin', 'editor']) &&
+        request.resource.data.tenant_id == resource.data.tenant_id &&
+        request.resource.data.id == resource.data.id;
+      allow delete: if hasRole(tenantId, ['admin']);
+
+      // Published snapshots are append-only / immutable once written.
+      match /published/{versionId} {
+        allow read: if isTenantMember(tenantId);
+        allow create: if hasRole(tenantId, ['admin']);
+        allow update, delete: if false;
+      }
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
