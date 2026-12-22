@@ -15,9 +15,15 @@ import {
   Rocket,
   RotateCcw,
   RotateCw,
+  Search,
   Trash2,
   XCircle,
 } from "lucide-react";
+import {
+  COLLEGE_BLUEPRINT_INSPECTION,
+  createCollegeBuildingProject,
+  getProvenanceTier,
+} from "./lib/collegeBuilding.ts";
 import {
   loadTenantProjectsFromFirestore,
   resolveAuthenticatedProfile,
@@ -116,6 +122,8 @@ export function App() {
   const [startNodeId, setStartNodeId] = useState<string>("");
   const [goalNodeId, setGoalNodeId] = useState<string>("");
   const [stepFreeOnly, setStepFreeOnly] = useState<boolean>(true);
+  const [allowUnverifiedPreview, setAllowUnverifiedPreview] = useState<boolean>(false);
+  const [destSearch, setDestSearch] = useState<string>("");
 
   // Upload & project modal state
   const [newProjName, setNewProjName] = useState("");
@@ -160,11 +168,16 @@ export function App() {
     return unsub;
   }, []);
 
+  const lastSyncedProjectsRef = useRef<Map<string, HospitalProject>>(new Map());
+  const skipNextPersistRef = useRef(false);
+
   // Load tenant projects on login (Firestore first, localStorage fallback — NO mock/demo auto-seeding).
   useEffect(() => {
     if (!user) return;
     let active = true;
     const localStored = loadStoredProjects(user.tenant_id);
+    skipNextPersistRef.current = true;
+    lastSyncedProjectsRef.current = new Map(localStored.map((p) => [p.id, p]));
     setProjects(localStored);
     setActiveProjectId((prev) => prev ?? localStored[0]?.id ?? null);
 
@@ -175,6 +188,8 @@ export function App() {
         return;
       }
       setSyncError(null);
+      skipNextPersistRef.current = true;
+      lastSyncedProjectsRef.current = new Map(res.projects.map((p) => [p.id, p]));
       setProjects(res.projects);
       setActiveProjectId((prev) =>
         prev && res.projects.some((p) => p.id === prev) ? prev : res.projects[0]?.id ?? null
@@ -189,15 +204,26 @@ export function App() {
 
   useEffect(() => {
     if (!user || projects.length === 0) return;
-    saveStoredProjects(user.tenant_id, projects);
+    if (skipNextPersistRef.current) {
+      skipNextPersistRef.current = false;
+      return;
+    }
+    const prevMap = lastSyncedProjectsRef.current;
+    const changedProjects = projects.filter((p) => prevMap.get(p.id) !== p);
+    if (changedProjects.length === 0) return;
+
     const timer = window.setTimeout(() => {
-      for (const proj of projects) {
+      saveStoredProjects(user.tenant_id, projects);
+      for (const proj of changedProjects) {
         void saveProjectToFirestore(proj).then((res) => {
           if (!res.ok) setSyncError(`Cloud sync warning: ${res.error}`);
-          else setSyncError(null);
+          else {
+            setSyncError(null);
+            lastSyncedProjectsRef.current.set(proj.id, proj);
+          }
         });
       }
-    }, 800);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [user, projects]);
 
@@ -237,8 +263,45 @@ export function App() {
     if (!activeProject || !startNodeId || !goalNodeId || startNodeId === goalNodeId) return null;
     return computeRoute(activeProject.nav_graph_draft, startNodeId, goalNodeId, {
       stepFreeOnly,
+      allowUnverified: allowUnverifiedPreview,
     });
-  }, [activeProject, startNodeId, goalNodeId, stepFreeOnly]);
+  }, [activeProject, startNodeId, goalNodeId, stepFreeOnly, allowUnverifiedPreview]);
+
+  const searchableDestinations = useMemo(() => {
+    if (!activeProject) return [];
+    const q = destSearch.trim().toLowerCase();
+    const out: Array<{
+      spaceId: string;
+      floorId: string;
+      floorLabel: string;
+      name: string;
+      code: string | null;
+      type: string;
+      tier: ReturnType<typeof getProvenanceTier>;
+      navNodeId: string | null;
+    }> = [];
+    for (const b of activeProject.draft.buildings) {
+      for (const f of b.floors) {
+        for (const s of f.spaces) {
+          if (s.type === "corridor" || s.type === "outdoor") continue;
+          const node = activeProject.nav_graph_draft.nodes.find((n) => n.space_id === s.id);
+          const hay = `${s.room_code ?? ""} ${s.name} ${s.type} ${f.floor_label}`.toLowerCase();
+          if (q && !hay.includes(q)) continue;
+          out.push({
+            spaceId: s.id,
+            floorId: f.id,
+            floorLabel: f.floor_label,
+            name: s.name,
+            code: s.room_code ?? null,
+            type: s.type,
+            tier: getProvenanceTier(s.provenance),
+            navNodeId: node?.id ?? null,
+          });
+        }
+      }
+    }
+    return out.slice(0, 12);
+  }, [activeProject, destSearch]);
 
   const publishBlockers = useMemo(
     () => (activeProject ? getPublishBlockers(activeProject) : []),
@@ -854,6 +917,37 @@ export function App() {
                 {blockingCount > 0 ? `${blockingCount} blocking issue(s)` : "Publish gate ready"}
               </span>
             )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                if (!user) return;
+                const existing = projects.find((p) => p.id === "fac_bsr_block");
+                if (existing) {
+                  setActiveProjectId(existing.id);
+                  setActiveFloorId("all");
+                  setStartNodeId("nd_sp_6_ent");
+                  setGoalNodeId("nd_sp_716");
+                  setStepFreeOnly(false);
+                  setAllowUnverifiedPreview(true);
+                  setRoute("viewer");
+                  return;
+                }
+                const college = createCollegeBuildingProject(user.tenant_id, user.name);
+                setProjects((prev) => [college, ...prev]);
+                setActiveProjectId(college.id);
+                setUploadTargetFloor(college.draft.buildings[0].floors[0].id);
+                setActiveFloorId("all");
+                setStartNodeId("nd_sp_6_ent");
+                setGoalNodeId("nd_sp_716");
+                setStepFreeOnly(false);
+                setAllowUnverifiedPreview(true);
+                setRoute("viewer");
+              }}
+              title="Open Prof B. Sarwasware Rao Block (Floors 6, 7 & 8 from photographed signboards)"
+            >
+              <Layers size={14} /> College Building (3 Floors)
+            </button>
             <button className="btn btn-primary btn-sm" onClick={() => setShowNewProj(true)}>
               <Plus size={14} /> New Project
             </button>
@@ -1342,6 +1436,55 @@ export function App() {
 
               <aside className="inspector">
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Search size={15} color="#0f766e" />
+                  <h4 style={{ margin: 0 }}>Destination Search</h4>
+                </div>
+                <div className="field" style={{ marginBottom: 6 }}>
+                  <input
+                    className="input"
+                    value={destSearch}
+                    onChange={(e) => setDestSearch(e.target.value)}
+                    placeholder="Search room, HOD, lab, 716, seminar…"
+                  />
+                </div>
+                {searchableDestinations.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 165, overflowY: "auto", marginBottom: 8 }}>
+                    {searchableDestinations.map((item) => (
+                      <button
+                        key={item.spaceId}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSpaceId(item.spaceId);
+                          setActiveFloorId(item.floorId);
+                          setPresentationMode("single_floor");
+                          if (item.navNodeId) setGoalNodeId(item.navNodeId);
+                        }}
+                        style={{
+                          textAlign: "left",
+                          padding: "6px 8px",
+                          borderRadius: 10,
+                          border: selectedSpaceId === item.spaceId ? "1.5px solid #28b5a8" : "1px solid rgba(15,23,42,0.08)",
+                          background: selectedSpaceId === item.spaceId ? "rgba(40,181,168,0.12)" : "rgba(255,255,255,0.7)",
+                          cursor: "pointer",
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                          <strong>{item.name}</strong>
+                          <span className="mono" style={{ fontSize: 10, color: "var(--text-subtle)" }}>F{item.floorLabel.split(" ")[0]}</span>
+                        </div>
+                        <div style={{ display: "flex", gap: 6, marginTop: 2, fontSize: 10, color: "var(--text-subtle)" }}>
+                          <span>{item.type}</span>
+                          <span style={{ color: item.tier === "PHYSICALLY-VERIFIED" ? "#047857" : item.tier === "SOURCE-EXTRACTED" ? "#b45309" : "#b91c1c", fontWeight: 700 }}>
+                            {item.tier}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div style={{ display: "flex", alignItems: "center", gap: 6, paddingTop: 8, borderTop: "1px solid rgba(15,23,42,0.08)" }}>
                   <Compass size={16} color="#0f766e" />
                   <h4 style={{ margin: 0 }}>Accessible Navigation</h4>
                 </div>
@@ -1365,12 +1508,19 @@ export function App() {
                   <input type="checkbox" checked={stepFreeOnly} onChange={(e) => setStepFreeOnly(e.target.checked)} />
                   Step-free / Wheelchair route only
                 </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer", color: "var(--text-subtle)" }}>
+                  <input type="checkbox" checked={allowUnverifiedPreview} onChange={(e) => setAllowUnverifiedPreview(e.target.checked)} />
+                  Preview unverified draft routes (not field-verified)
+                </label>
 
                 {computedRoute ? (
                   computedRoute.found ? (
                     <>
-                      <div className="notice notice-success">
-                        <strong>{computedRoute.totalDistanceM.toFixed(1)} m</strong> · ~{Math.round(computedRoute.totalTimeS)} s · {computedRoute.floorChanges} floor change(s) · {computedRoute.stepFree ? "Step-free" : "Uses stairs"}
+                      <div className={`notice ${computedRoute.allVerified ? "notice-success" : "notice-warning"}`}>
+                        {!computedRoute.allVerified && (
+                          <div style={{ fontWeight: 700, marginBottom: 2 }}>PREVIEW — NOT PHYSICALLY VERIFIED</div>
+                        )}
+                        <strong>{computedRoute.totalDistanceM.toFixed(1)} m</strong> (approx) · ~{Math.round(computedRoute.totalTimeS)} s · {computedRoute.floorChanges} floor change(s) · {computedRoute.stepFree ? "Step-free" : "Uses stairs"}
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         {computedRoute.steps.map((st, idx) => (
@@ -1385,11 +1535,95 @@ export function App() {
                       </div>
                     </>
                   ) : (
-                    <div className="notice notice-danger">No route found matching the selected accessibility constraints.</div>
+                    <div className="notice notice-danger">No route found matching the selected accessibility &amp; verification constraints.</div>
                   )
                 ) : (
                   <div className="notice notice-info">Choose two different nodes to compute an A* route on the canonical navigation graph.</div>
                 )}
+
+                {activeProject.id === "fac_bsr_block" && (
+                  <div style={{ paddingTop: 10, borderTop: "1px solid rgba(15,23,42,0.08)", fontSize: 11.5 }}>
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>Source Inspection (3 Blueprint Photos)</div>
+                    {COLLEGE_BLUEPRINT_INSPECTION.map((info) => (
+                      <div key={info.floorId} style={{ marginBottom: 4, color: "var(--text-subtle)" }}>
+                        <strong>F{info.floorLabel}:</strong> {info.scaleStatus}, no north arrow, {info.perspectiveDistortion.replace("_", " ")}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {selectedSpaceId && (() => {
+                  const foundFloor = activeProject.draft.buildings
+                    .flatMap((b) => b.floors)
+                    .find((f) => f.spaces.some((s) => s.id === selectedSpaceId));
+                  const foundSpace = foundFloor?.spaces.find((s) => s.id === selectedSpaceId);
+                  if (!foundSpace || !foundFloor) return null;
+                  const tier = getProvenanceTier(foundSpace.provenance);
+                  return (
+                    <div style={{ paddingTop: 10, borderTop: "1px solid rgba(15,23,42,0.08)", fontSize: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <strong>{foundSpace.name}</strong>
+                        <span className={`pill ${tier === "PHYSICALLY-VERIFIED" ? "pill-success" : "pill-warning"}`} style={{ fontSize: 10 }}>
+                          {tier}
+                        </span>
+                      </div>
+                      <div className="mono" style={{ fontSize: 10.5, color: "var(--text-subtle)", marginTop: 2 }}>
+                        {foundSpace.id} · src: {foundSpace.provenance.source_ref ?? foundSpace.provenance.source}
+                      </div>
+                      {tier !== "PHYSICALLY-VERIFIED" && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          style={{ marginTop: 6, width: "100%" }}
+                          onClick={() => {
+                            updateActiveProject((p) => ({
+                              ...p,
+                              updated_at: new Date().toISOString(),
+                              draft: {
+                                ...p.draft,
+                                buildings: p.draft.buildings.map((b) => ({
+                                  ...b,
+                                  floors: b.floors.map((fl) =>
+                                    fl.id !== foundFloor.id
+                                      ? fl
+                                      : {
+                                          ...fl,
+                                          spaces: fl.spaces.map((sp) =>
+                                            sp.id !== foundSpace.id
+                                              ? sp
+                                              : {
+                                                  ...sp,
+                                                  provenance: { ...sp.provenance, status: "verified", confidence: 1.0 },
+                                                }
+                                          ),
+                                        }
+                                  ),
+                                })),
+                              },
+                              nav_graph_draft: {
+                                ...p.nav_graph_draft,
+                                nodes: p.nav_graph_draft.nodes.map((n) =>
+                                  n.space_id === foundSpace.id ? { ...n, verified: true } : n
+                                ),
+                              },
+                              history: [
+                                {
+                                  id: `h_${Date.now()}`,
+                                  timestamp: new Date().toISOString(),
+                                  actor: user?.name ?? "Operator",
+                                  summary: `Physically verified ${foundSpace.name} on Floor ${foundFloor.floor_label}.`,
+                                },
+                                ...p.history,
+                              ],
+                            }));
+                          }}
+                        >
+                          <CheckCircle2 size={13} /> Mark Physically Verified
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {selectedEntity && (
                   <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid rgba(15,23,42,0.08)", fontSize: 12 }}>

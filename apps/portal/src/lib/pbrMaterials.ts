@@ -184,7 +184,8 @@ export function createHospitalMaterials(quality: QualityPreset = "balanced"): Ho
   };
 
   const anisotropy = quality === "high" ? 8 : quality === "balanced" ? 4 : 1;
-  const useTransmission = quality !== "performance";
+  // Double-pass transmission doubles GPU frame cost; reserve for explicit high quality only.
+  const useTransmission = quality === "high";
 
   const roomTile = createTileTextures("#f5f8fb", "#dde5ee", anisotropy, 460);
   const corrTile = createTileTextures("#e5edf5", "#d0dce8", anisotropy, 520);

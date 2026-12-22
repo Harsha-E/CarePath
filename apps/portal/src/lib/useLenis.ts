@@ -22,16 +22,18 @@ export function useLenis(
       return;
     }
 
-    const wrapper = wrapperRef?.current ?? undefined;
-    const content = contentRef?.current ?? undefined;
-    // Only bind inner-container Lenis when wrapper and content are distinct DOM nodes.
-    if (wrapperRef && (!wrapper || !content || wrapper === content)) {
+    // Portal inner scroll containers (.content) use GPU-accelerated native scrolling
+    // to avoid a permanent 60fps rAF loop competing with the WebGL 2.5D canvas.
+    if (wrapperRef && contentRef) {
       return;
     }
 
+    const wrapper = wrapperRef?.current ?? undefined;
+    const content = contentRef?.current ?? undefined;
+
     const lenis = new Lenis({
       ...(wrapper && content ? { wrapper, content } : {}),
-      duration: 1.0,
+      duration: 0.9,
       smoothWheel: true,
       wheelMultiplier: 0.95,
       prevent: (node: HTMLElement) => Boolean(node.closest?.(".canvas-frame")),
@@ -39,14 +41,32 @@ export function useLenis(
     lenisRef.current = lenis;
 
     let rafId = 0;
-    const raf = (time: number) => {
+    let idleTimer = 0;
+    const tick = (time: number) => {
       lenis.raf(time);
-      rafId = requestAnimationFrame(raf);
+      rafId = requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(raf);
+    const wake = () => {
+      if (!rafId) rafId = requestAnimationFrame(tick);
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      }, 1200);
+    };
+
+    window.addEventListener("wheel", wake, { passive: true });
+    window.addEventListener("touchmove", wake, { passive: true });
+    window.addEventListener("scroll", wake, { passive: true });
 
     return () => {
-      cancelAnimationFrame(rafId);
+      window.removeEventListener("wheel", wake);
+      window.removeEventListener("touchmove", wake);
+      window.removeEventListener("scroll", wake);
+      window.clearTimeout(idleTimer);
+      if (rafId) cancelAnimationFrame(rafId);
       lenis.destroy();
       lenisRef.current = null;
     };

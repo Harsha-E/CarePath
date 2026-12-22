@@ -6,6 +6,16 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function personalTenantIdFor(uid) {
+      return 'tnt_' + uid[0:12];
+    }
+
+    // Cryptographically binds a personal workspace tenant to the authenticated user's UID.
+    // Grants least-privilege 'editor' scope on that single workspace only (never 'admin').
+    function isPersonalTenantOwner(tenantId) {
+      return isSignedIn() && tenantId == personalTenantIdFor(request.auth.uid);
+    }
+
     function hasTenantClaim(tenantId) {
       return isSignedIn() && request.auth.token.tenant_id == tenantId;
     }
@@ -15,12 +25,14 @@ service cloud.firestore {
     }
 
     function isTenantMember(tenantId) {
-      return hasTenantClaim(tenantId) ||
+      return isPersonalTenantOwner(tenantId) ||
+        hasTenantClaim(tenantId) ||
         (isSignedIn() && exists(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid)));
     }
 
     function hasRole(tenantId, allowedRoles) {
-      return (hasTenantClaim(tenantId) && request.auth.token.role in allowedRoles) ||
+      return (isPersonalTenantOwner(tenantId) && ('editor' in allowedRoles)) ||
+        (hasTenantClaim(tenantId) && request.auth.token.role in allowedRoles) ||
         (isSignedIn() &&
           exists(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid)) &&
           membershipDoc(tenantId).data.role in allowedRoles);
@@ -33,13 +45,17 @@ service cloud.firestore {
       allow create, update, delete: if hasRole(tenantId, ['admin']);
     }
 
-    // User profile lookup doc (stores assigned tenant_id & role, written only by server/admin).
+    // User profile lookup doc:
+    // - Self-creation strictly pinned to role='editor' and UID-derived personal tenant_id.
+    // - No arbitrary tenant assignment, no self-assigned admin, immutable role/tenant_id on update.
     match /users/{uid} {
       allow read: if isSignedIn() && request.auth.uid == uid;
       allow create: if isSignedIn() &&
         request.auth.uid == uid &&
+        request.resource.data.keys().hasOnly(['tenant_id', 'role', 'hospital_name', 'email', 'created_at']) &&
         request.resource.data.role == 'editor' &&
-        !('admin' in [request.resource.data.role]);
+        request.resource.data.tenant_id == personalTenantIdFor(uid) &&
+        request.resource.data.email is string;
       allow update: if isSignedIn() &&
         request.auth.uid == uid &&
         request.resource.data.role == resource.data.role &&
@@ -47,7 +63,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Hospital draft projects: tenant-isolated, immutable tenant_id & id on update.
+    // Hospital / building draft projects:
+    // - Strictly tenant-isolated (cross-tenant reads & writes return PERMISSION_DENIED).
+    // - Immutable tenant_id & id on update (migrations require server-side Admin SDK).
+    // - Delete restricted to tenant admins.
     match /tenants/{tenantId}/projects/{projectId} {
       allow read: if isTenantMember(tenantId);
       allow create: if hasRole(tenantId, ['admin', 'editor']) &&
@@ -64,6 +83,11 @@ service cloud.firestore {
         allow create: if hasRole(tenantId, ['admin']);
         allow update, delete: if false;
       }
+    }
+
+    // Server-only migration audit logs (written exclusively via Firebase Admin SDK).
+    match /migration_audit_logs/{logId} {
+      allow read, write: if false;
     }
 
     // Deny everything else by default.

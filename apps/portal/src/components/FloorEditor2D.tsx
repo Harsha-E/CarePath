@@ -67,11 +67,16 @@ export function FloorEditor2D({ floor, issues, selectedSpaceId, onSelectSpace }:
   const [zoom, setZoom] = useState(1);
   const [isPanning, setIsPanning] = useState(false);
   const dragRef = useRef<{ startClientX: number; startClientY: number; startPanX: number; startPanY: number } | null>(null);
+  const panRafRef = useRef<number | null>(null);
+  const pendingPanRef = useRef<{ x: number; y: number } | null>(null);
 
   // Reset camera smoothly when switching floors
   useEffect(() => {
     setPan({ x: 0, y: 0 });
     setZoom(1);
+    return () => {
+      if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current);
+    };
   }, [floor.id]);
 
   const viewW = baseBox.w / zoom;
@@ -111,10 +116,16 @@ export function FloorEditor2D({ floor, issues, selectedSpaceId, onSelectSpace }:
       e.clientX - dragRef.current.startClientX,
       e.clientY - dragRef.current.startClientY
     );
-    setPan({
+    pendingPanRef.current = {
       x: dragRef.current.startPanX - dx,
       y: dragRef.current.startPanY - dy,
-    });
+    };
+    if (panRafRef.current === null) {
+      panRafRef.current = requestAnimationFrame(() => {
+        panRafRef.current = null;
+        if (pendingPanRef.current) setPan(pendingPanRef.current);
+      });
+    }
   };
 
   const stopPan = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -134,77 +145,13 @@ export function FloorEditor2D({ floor, issues, selectedSpaceId, onSelectSpace }:
     setZoom((z) => Math.max(0.45, Math.min(4.5, Number((z * factor).toFixed(3)))));
   };
 
-  const floorIssues = issues.filter((i) => i.floor_id === floor.id);
+  const floorIssues = useMemo(() => issues.filter((i) => i.floor_id === floor.id), [issues, floor.id]);
   const patternId = `grid2d_${floor.id}`;
   const majorId = `grid2d_major_${floor.id}`;
 
-  return (
-    <div
-      style={{
-        position: "relative",
-        width: "100%",
-        height: "100%",
-        background: "#edf2f7",
-        borderRadius: 22,
-        overflow: "hidden",
-      }}
-      onAuxClick={(e) => {
-        if (e.button === 1) e.preventDefault();
-      }}
-    >
-      <svg
-        ref={svgRef}
-        viewBox={`${viewX} ${viewY} ${viewW} ${viewH}`}
-        style={{
-          width: "100%",
-          height: "100%",
-          display: "block",
-          cursor: isPanning ? "grabbing" : "default",
-          userSelect: "none",
-          touchAction: "none",
-        }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={stopPan}
-        onPointerCancel={stopPan}
-        onWheel={handleWheel}
-        onClick={() => {
-          if (!isPanning) onSelectSpace(null);
-        }}
-      >
-        <defs>
-          <pattern id={patternId} width="1" height="1" patternUnits="userSpaceOnUse">
-            <path d="M 1 0 L 0 0 0 1" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="0.03" />
-          </pattern>
-          <pattern id={majorId} width="4" height="4" patternUnits="userSpaceOnUse">
-            <rect width="4" height="4" fill={`url(#${patternId})`} />
-            <path d="M 4 0 L 0 0 0 4" fill="none" stroke="rgba(100,116,139,0.24)" strokeWidth="0.055" />
-          </pattern>
-          <filter id="wallShadow" x="-10%" y="-10%" width="125%" height="125%">
-            <feDropShadow dx="0.12" dy="0.16" stdDeviation="0.16" floodColor="#1e2738" floodOpacity="0.16" />
-          </filter>
-        </defs>
-
-        {/* Infinite-feel architectural blueprint grid */}
-        <rect
-          x={baseBox.x - 80}
-          y={baseBox.y - 80}
-          width={baseBox.w + 160}
-          height={baseBox.h + 160}
-          fill={`url(#${majorId})`}
-        />
-
-        {/* Floor slab soft shadow backdrop */}
-        <rect
-          x={floor.bounds_m.min_x - 0.15}
-          y={-floor.bounds_m.max_y - 0.15}
-          width={floor.bounds_m.max_x - floor.bounds_m.min_x + 0.3}
-          height={floor.bounds_m.max_y - floor.bounds_m.min_y + 0.3}
-          rx={0.28}
-          fill="#ffffff"
-          filter="url(#wallShadow)"
-        />
-
+  const floorStaticLayers = useMemo(() => {
+    return (
+      <>
         {/* Spaces */}
         {floor.spaces.map((space) => {
           const ring = space.polygon[0] ?? [];
@@ -219,7 +166,7 @@ export function FloorEditor2D({ floor, issues, selectedSpaceId, onSelectSpace }:
           return (
             <g
               key={space.id}
-              style={{ cursor: isPanning ? "grabbing" : "pointer" }}
+              style={{ cursor: "pointer" }}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectSpace(space.id);
@@ -340,6 +287,76 @@ export function FloorEditor2D({ floor, issues, selectedSpaceId, onSelectSpace }:
             </text>
           </g>
         ))}
+      </>
+    );
+  }, [floor, floorIssues, selectedSpaceId, onSelectSpace]);
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        background: "#edf2f7",
+        borderRadius: 22,
+        overflow: "hidden",
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+    >
+      <svg
+        ref={svgRef}
+        viewBox={`${viewX} ${viewY} ${viewW} ${viewH}`}
+        style={{
+          width: "100%",
+          height: "100%",
+          display: "block",
+          cursor: isPanning ? "grabbing" : "default",
+          userSelect: "none",
+          touchAction: "none",
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={stopPan}
+        onPointerCancel={stopPan}
+        onWheel={handleWheel}
+        onClick={() => {
+          if (!isPanning) onSelectSpace(null);
+        }}
+      >
+        <defs>
+          <pattern id={patternId} width="1" height="1" patternUnits="userSpaceOnUse">
+            <path d="M 1 0 L 0 0 0 1" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="0.03" />
+          </pattern>
+          <pattern id={majorId} width="4" height="4" patternUnits="userSpaceOnUse">
+            <rect width="4" height="4" fill={`url(#${patternId})`} />
+            <path d="M 4 0 L 0 0 0 4" fill="none" stroke="rgba(100,116,139,0.24)" strokeWidth="0.055" />
+          </pattern>
+        </defs>
+
+        {/* Infinite-feel architectural blueprint grid */}
+        <rect
+          x={baseBox.x - 80}
+          y={baseBox.y - 80}
+          width={baseBox.w + 160}
+          height={baseBox.h + 160}
+          fill={`url(#${majorId})`}
+        />
+
+        {/* Floor slab backdrop (no SVG feDropShadow filter for instant pan/zoom) */}
+        <rect
+          x={floor.bounds_m.min_x - 0.15}
+          y={-floor.bounds_m.max_y - 0.15}
+          width={floor.bounds_m.max_x - floor.bounds_m.min_x + 0.3}
+          height={floor.bounds_m.max_y - floor.bounds_m.min_y + 0.3}
+          rx={0.28}
+          fill="#ffffff"
+          stroke="rgba(30,39,56,0.12)"
+          strokeWidth={0.14}
+        />
+
+        {floorStaticLayers}
       </svg>
 
       {/* Bottom-left subtle compass + pan hint */}

@@ -166,6 +166,11 @@ export function HospitalViewer25D({
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneGroupRef = useRef<THREE.Group | null>(null);
+  const overlayGroupRef = useRef<THREE.Group | null>(null);
+  const floorElevOffsetRef = useRef<Map<string, number>>(new Map());
+  const requestRenderRef = useRef<() => void>(() => {});
+  const autoRotateRef = useRef(autoRotate && viewMode === "isometric");
+  autoRotateRef.current = autoRotate && viewMode === "isometric";
   const matsRef = useRef<HospitalMaterialSet | null>(null);
   const onSelectSpaceRef = useRef(onSelectSpace);
   const onSelectEntityRef = useRef(onSelectEntity);
@@ -219,6 +224,8 @@ export function HospitalViewer25D({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.shadowMap.enabled = true;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     renderer.shadowMap.type =
       quality === "performance" ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -277,6 +284,37 @@ export function HospitalViewer25D({
     scene.add(group);
     sceneGroupRef.current = group;
 
+    const overlayGroup = new THREE.Group();
+    scene.add(overlayGroup);
+    overlayGroupRef.current = overlayGroup;
+
+    let rafId = 0;
+    let needsRender = true;
+    let controlsDirty = false;
+    const renderFrame = () => {
+      rafId = 0;
+      const moved = controls.update();
+      if (needsRender || moved || autoRotateRef.current || controlsDirty) {
+        renderer.render(scene, camera);
+        needsRender = false;
+        controlsDirty = false;
+      }
+      if (autoRotateRef.current || moved) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
+    };
+    const requestRender = () => {
+      needsRender = true;
+      if (!rafId) rafId = requestAnimationFrame(renderFrame);
+    };
+    requestRenderRef.current = requestRender;
+
+    const onControlsChange = () => {
+      controlsDirty = true;
+      requestRender();
+    };
+    controls.addEventListener("change", onControlsChange);
+
     const ro = new ResizeObserver(() => {
       if (!container) return;
       const w = container.clientWidth;
@@ -284,6 +322,7 @@ export function HospitalViewer25D({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      requestRender();
     });
     ro.observe(container);
 
@@ -366,19 +405,15 @@ export function HospitalViewer25D({
     };
     renderer.domElement.addEventListener("click", handleClick);
 
-    let rafId = 0;
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
-    };
-    animate();
+    requestRender();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      controls.removeEventListener("change", onControlsChange);
       ro.disconnect();
       renderer.domElement.removeEventListener("click", handleClick);
       disposeGroupResources(group, mats);
+      disposeGroupResources(overlayGroup, mats);
       mats.dispose();
       envTex.dispose();
       pmrem.dispose();
@@ -395,6 +430,7 @@ export function HospitalViewer25D({
     if (!ctrl) return;
     ctrl.autoRotate = autoRotate && viewMode === "isometric";
     ctrl.autoRotateSpeed = 1.1;
+    requestRenderRef.current();
   }, [autoRotate, viewMode]);
 
   // Fit camera & directional shadow frustum to facility bounds.
@@ -436,7 +472,9 @@ export function HospitalViewer25D({
       cam.position.set(tx + span * 0.92, ty + span * 0.88, tz + span * 1.05);
     }
     ctrl.update();
-  }, [viewMode, activeFloorId, facility, resetSignal, presentationMode, explodeFactor]);
+    if (rendererRef.current) rendererRef.current.shadowMap.needsUpdate = true;
+    requestRenderRef.current();
+  }, [viewMode, activeFloorId, facility, resetSignal, presentationMode]);
 
   // Rebuild architectural 2.5D scene.
   useEffect(() => {
@@ -459,7 +497,21 @@ export function HospitalViewer25D({
           : floors.filter((f) => f.id === activeFloorId);
 
     const floorElevOffset = new Map<string, number>();
+    const tintMatCache = new Map<string, THREE.Material>();
+    const getTintedMat = (kind: "corr" | "service" | "tile", base: THREE.Material, tintHex: number) => {
+      const key = `${kind}_${tintHex}`;
+      let cached = tintMatCache.get(key);
+      if (!cached) {
+        const cloned = base.clone() as THREE.MeshStandardMaterial;
+        cloned.color.setHex(tintHex);
+        cached = cloned;
+        tintMatCache.set(key, cached);
+      }
+      return cached;
+    };
     const explodeStep = presentationMode === "exploded" ? Math.max(0, explodeFactor) * 5.2 : 0;
+
+    const navNodePositions: Array<{ x: number; y: number; z: number; isEntrance: boolean }> = [];
 
     visibleFloors.forEach((floor, idx) => {
       // Presentation-only vertical separation — never mutates canonical elevations.
@@ -469,23 +521,18 @@ export function HospitalViewer25D({
       // 1. Polygon-derived architectural floor slab (preserves holes & irregular perimeters)
       group.add(buildFloorSlabsGroup(floor, elev, mats));
 
-      // 2. Spaces with PBR ceramic/terrazzo/vinyl finishes & courtyard holes
+      // 2. Spaces with cached PBR ceramic/terrazzo/vinyl finishes & courtyard holes
       const clsMap = sceneData.classificationsByFloor.get(floor.id);
       for (const space of floor.spaces) {
         const shape = buildSpaceShape(space);
         if (!shape) continue;
 
-        const isSelected =
-          space.id === selectedSpaceId ||
-          (selectedEntity?.kind === "space" && selectedEntity.id === space.id);
         const isElev = space.type === "elevator_shaft";
         const isStair = space.type === "stairwell";
         const deptHex = space.department_id ? depts.get(space.department_id) : undefined;
-        const tintColor = isSelected
-          ? 0x28b5a8
-          : deptHex
-            ? new THREE.Color(deptHex).lerp(new THREE.Color(0xf6f9fc), 0.78).getHex()
-            : SPACE_TINTS[space.type] ?? 0xf2f6fa;
+        const tintColor = deptHex
+          ? new THREE.Color(deptHex).lerp(new THREE.Color(0xf6f9fc), 0.78).getHex()
+          : SPACE_TINTS[space.type] ?? 0xf2f6fa;
 
         const floorGeom = new THREE.ExtrudeGeometry(shape, {
           depth: 0.08,
@@ -494,20 +541,12 @@ export function HospitalViewer25D({
         floorGeom.rotateX(-Math.PI / 2);
 
         let mat: THREE.Material;
-        if (isSelected) {
-          mat = mats.selectHighlight;
-        } else if (space.type === "corridor" || space.type === "lobby") {
-          const cloned = mats.corridorFloor.clone();
-          cloned.color.setHex(tintColor);
-          mat = cloned;
+        if (space.type === "corridor" || space.type === "lobby") {
+          mat = getTintedMat("corr", mats.corridorFloor, tintColor);
         } else if (space.type === "service" || space.type === "restricted") {
-          const cloned = mats.concreteFloor.clone();
-          cloned.color.setHex(tintColor);
-          mat = cloned;
+          mat = getTintedMat("service", mats.concreteFloor, tintColor);
         } else {
-          const cloned = mats.tileFloor.clone();
-          cloned.color.setHex(tintColor);
-          mat = cloned;
+          mat = getTintedMat("tile", mats.tileFloor, tintColor);
         }
 
         const mesh = new THREE.Mesh(floorGeom, mat);
@@ -617,41 +656,49 @@ export function HospitalViewer25D({
             confidence: ast.confidence,
           };
           group.add(assetGroup);
-
-          if (selectedEntity?.kind === "asset" && selectedEntity.id === ast.id) {
-            const ring = new THREE.Mesh(
-              new THREE.RingGeometry(
-                Math.max(ast.widthM, ast.depthM) * 0.56,
-                Math.max(ast.widthM, ast.depthM) * 0.65,
-                28
-              ),
-              mats.selectHighlight
-            );
-            ring.rotation.x = -Math.PI / 2;
-            ring.position.set(ax, elev + 0.1, az);
-            group.add(ring);
-          }
         }
       }
 
-      // 6. Subtle navigation nodes overlay
+      // 6. Collect navigation nodes for InstancedMesh (2 draw calls total instead of N)
       if (layers.navOverlay) {
         for (const n of navGraph.nodes) {
           if (n.floor_id !== floor.id) continue;
           const [nx, ny, nz] = facilityToThree(n.x, n.y, elev + 0.22);
-          const dot = new THREE.Mesh(
-            new THREE.SphereGeometry(0.12, 10, 10),
-            new THREE.MeshStandardMaterial({
-              color: n.kind === "entrance" ? 0x28b5a8 : 0x7b90a8,
-              roughness: 0.35,
-              metalness: 0.15,
-            })
-          );
-          dot.position.set(nx, ny, nz);
-          group.add(dot);
+          navNodePositions.push({ x: nx, y: ny, z: nz, isEntrance: n.kind === "entrance" });
         }
       }
     });
+
+    if (layers.navOverlay && navNodePositions.length > 0) {
+      const entrances = navNodePositions.filter((p) => p.isEntrance);
+      const others = navNodePositions.filter((p) => !p.isEntrance);
+      const dotGeom = new THREE.SphereGeometry(0.12, 8, 8);
+      const dummy = new THREE.Object3D();
+
+      if (entrances.length > 0) {
+        const entMat = new THREE.MeshStandardMaterial({ color: 0x28b5a8, roughness: 0.35, metalness: 0.15 });
+        const entInst = new THREE.InstancedMesh(dotGeom, entMat, entrances.length);
+        entrances.forEach((p, i) => {
+          dummy.position.set(p.x, p.y, p.z);
+          dummy.updateMatrix();
+          entInst.setMatrixAt(i, dummy.matrix);
+        });
+        entInst.instanceMatrix.needsUpdate = true;
+        group.add(entInst);
+      }
+
+      if (others.length > 0) {
+        const othMat = new THREE.MeshStandardMaterial({ color: 0x7b90a8, roughness: 0.35, metalness: 0.15 });
+        const othInst = new THREE.InstancedMesh(dotGeom, othMat, others.length);
+        others.forEach((p, i) => {
+          dummy.position.set(p.x, p.y, p.z);
+          dummy.updateMatrix();
+          othInst.setMatrixAt(i, dummy.matrix);
+        });
+        othInst.instanceMatrix.needsUpdate = true;
+        group.add(othInst);
+      }
+    }
 
     // Exploded vertical connector guide lines
     if (presentationMode === "exploded" && visibleFloors.length > 1) {
@@ -681,6 +728,74 @@ export function HospitalViewer25D({
       }
     }
 
+    floorElevOffsetRef.current = floorElevOffset;
+    if (rendererRef.current) rendererRef.current.shadowMap.needsUpdate = true;
+    requestRenderRef.current();
+  }, [
+    facility,
+    navGraph,
+    activeFloorId,
+    presentationMode,
+    explodeFactor,
+    layers,
+    sceneData,
+    quality,
+  ]);
+
+  // Lightweight dynamic overlay (selection highlight + active route) — never rebuilds static building geometry!
+  useEffect(() => {
+    const overlay = overlayGroupRef.current;
+    const mats = matsRef.current;
+    if (!overlay || !mats) return;
+
+    disposeGroupResources(overlay, mats);
+    while (overlay.children.length > 0) {
+      overlay.remove(overlay.children[0]!);
+    }
+
+    const floorElevOffset = floorElevOffsetRef.current;
+    const floors = facility.buildings.flatMap((b) => b.floors);
+
+    // Selected space highlight slab overlay
+    const selSpaceId =
+      selectedSpaceId ?? (selectedEntity?.kind === "space" ? selectedEntity.id : null);
+    if (selSpaceId) {
+      for (const floor of floors) {
+        const elev = floorElevOffset.get(floor.id);
+        if (elev === undefined) continue;
+        const space = floor.spaces.find((s) => s.id === selSpaceId);
+        if (!space) continue;
+        const shape = buildSpaceShape(space);
+        if (!shape) continue;
+        const hlGeom = new THREE.ExtrudeGeometry(shape, { depth: 0.095, bevelEnabled: false });
+        hlGeom.rotateX(-Math.PI / 2);
+        const hlMesh = new THREE.Mesh(hlGeom, mats.selectHighlight);
+        hlMesh.position.y = elev + 0.012;
+        overlay.add(hlMesh);
+        break;
+      }
+    }
+
+    // Selected asset ring overlay
+    if (layers.furniture && selectedEntity?.kind === "asset") {
+      const ast = sceneData.allAssets.find((a) => a.id === selectedEntity.id);
+      const elev = ast ? floorElevOffset.get(ast.floorId) : undefined;
+      if (ast && elev !== undefined) {
+        const [ax, , az] = facilityToThree(ast.x, ast.y, elev + 0.085 + ast.zOffsetM);
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(
+            Math.max(ast.widthM, ast.depthM) * 0.56,
+            Math.max(ast.widthM, ast.depthM) * 0.65,
+            24
+          ),
+          mats.selectHighlight
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(ax, elev + 0.11, az);
+        overlay.add(ring);
+      }
+    }
+
     // Active A* navigation path ribbon across floors
     if (layers.navOverlay && route && route.found && route.nodes.length >= 2) {
       const points = route.nodes.map((n) => {
@@ -690,7 +805,7 @@ export function HospitalViewer25D({
       });
       const curve = new THREE.CatmullRomCurve3(points, false, "catmullrom", 0.08);
       const tube = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, Math.max(28, points.length * 12), 0.19, 10, false),
+        new THREE.TubeGeometry(curve, Math.max(24, points.length * 10), 0.19, 8, false),
         new THREE.MeshStandardMaterial({
           color: 0x28b5a8,
           emissive: 0x168077,
@@ -699,33 +814,35 @@ export function HospitalViewer25D({
           metalness: 0.12,
         })
       );
-      group.add(tube);
+      overlay.add(tube);
 
       const startMarker = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.4, 0.44, 0.2, 20),
+        new THREE.CylinderGeometry(0.4, 0.44, 0.2, 16),
         new THREE.MeshStandardMaterial({ color: 0xf3981a, roughness: 0.3 })
       );
       startMarker.position.copy(points[0]);
-      group.add(startMarker);
+      overlay.add(startMarker);
 
       const endMarker = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.4, 0.44, 0.2, 20),
+        new THREE.CylinderGeometry(0.4, 0.44, 0.2, 16),
         new THREE.MeshStandardMaterial({ color: 0x28b5a8, roughness: 0.3 })
       );
       endMarker.position.copy(points[points.length - 1]);
-      group.add(endMarker);
+      overlay.add(endMarker);
     }
+
+    requestRenderRef.current();
   }, [
     facility,
-    navGraph,
-    activeFloorId,
-    presentationMode,
-    explodeFactor,
-    layers,
     route,
     selectedSpaceId,
     selectedEntity,
+    layers.furniture,
+    layers.navOverlay,
     sceneData,
+    activeFloorId,
+    presentationMode,
+    explodeFactor,
     quality,
   ]);
 
