@@ -47,6 +47,37 @@ def _make_png(path: Path) -> None:
     cv2.imwrite(str(path), img)
 
 
+def test_dxf_door_arc_extraction_stays_unverified(tmp_path: Path) -> None:
+    dxf_path = tmp_path / "with_door.dxf"
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (20, 0), (20, 10), (0, 10)], close=True, dxfattribs={"layer": "A-WALL"})
+    msp.add_line((10, 0), (10, 10), dxfattribs={"layer": "A-WALL"})
+    msp.add_text("Lobby", dxfattribs={"insert": (5, 5), "layer": "A-TEXT"})
+    msp.add_text("Lab", dxfattribs={"insert": (15, 5), "layer": "A-TEXT"})
+    # Standard 90-degree architectural door swing arc (1.0 m radius) on the dividing wall.
+    msp.add_arc(center=(10, 5), radius=1.0, start_angle=0, end_angle=90, dxfattribs={"layer": "A-DOOR"})
+    doc.saveas(str(dxf_path))
+
+    out = process_floorplan_file(
+        dxf_path,
+        filename="with_door.dxf",
+        facility_id="fac_test",
+        building_id="bld_main",
+        floor_id="flr_00",
+        floor_index=0,
+        floor_label="G",
+        source_id="src_door",
+    )
+    assert len(out.floor.openings) == 1
+    opn = out.floor.openings[0]
+    assert opn.provenance.status == "unverified"
+    assert opn.accessibility.verified is False
+    assert abs(opn.width_m - 1.0) < 0.05
+    assert any(i.code == "UNVERIFIED_DOOR" for i in out.verification_issues)
+
+
 def test_license_gate_blocks_non_compliant_components() -> None:
     for blocked_id in ("seg-cubicasa5k", "vec-potrace", "seg-deepfloorplan", "det-yolov8-ultralytics"):
         with pytest.raises(LicenseComplianceError):

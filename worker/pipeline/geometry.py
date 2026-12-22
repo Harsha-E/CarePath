@@ -54,6 +54,17 @@ class RawTextLabel:
 
 
 @dataclass
+class RawOpening:
+    x: float
+    y: float
+    width_m: float
+    angle_deg: float = 0.0
+    kind: Literal["door", "double_door", "sliding_door", "archway", "emergency_exit"] = "door"
+    layer: str = "A-DOOR"
+    confidence: float = 0.72
+
+
+@dataclass
 class RawParseBundle:
     source_id: str
     source_kind: SourceKind
@@ -63,6 +74,7 @@ class RawParseBundle:
     calibration_verified: bool
     segments: list[RawSegment] = field(default_factory=list)
     labels: list[RawTextLabel] = field(default_factory=list)
+    openings: list[RawOpening] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     raw_metadata: dict[str, object] = field(default_factory=dict)
 
@@ -347,6 +359,81 @@ def normalize_and_polygonize(
         calibration_verified=bundle.calibration_verified,
     )
 
+    # Convert explicitly extracted door/opening candidates (never fabricated from shared walls).
+    openings: list[Opening] = []
+    for oidx, raw_opn in enumerate(bundle.openings):
+        if not (math.isfinite(raw_opn.x) and math.isfinite(raw_opn.y) and math.isfinite(raw_opn.width_m)):
+            continue
+        ox = _r3(raw_opn.x * scale - offset_x)
+        oy = _r3(raw_opn.y * scale - offset_y)
+        ow = _r3(max(0.6, min(3.0, raw_opn.width_m)))
+        pt = Point(ox, oy)
+
+        # Match nearest wall within 0.8 m.
+        matched_wall_id: str | None = None
+        best_w_dist = 0.8
+        for w in walls:
+            if len(w.centerline) < 2:
+                continue
+            d = LineString(w.centerline).distance(pt)
+            if d < best_w_dist:
+                best_w_dist = d
+                matched_wall_id = w.id
+
+        # Find two closest distinct spaces flanking the opening.
+        scored_spaces: list[tuple[float, str]] = []
+        for s in spaces:
+            if not s.polygon or len(s.polygon[0]) < 3:
+                continue
+            poly = Polygon(s.polygon[0], s.holes or None)
+            scored_spaces.append((poly.distance(pt), s.id))
+        scored_spaces.sort(key=lambda item: item[0])
+        near = [sid for dist, sid in scored_spaces if dist <= 1.2][:2]
+        if len(near) < 2:
+            warnings.append(
+                f"Opening candidate at ({ox:.2f}, {oy:.2f}) could not be matched to 2 spaces; left for manual review."
+            )
+            continue
+
+        opn_id = f"opn_{floor_id}_{oidx:03d}"
+        openings.append(
+            Opening(
+                id=opn_id,
+                wall_id=matched_wall_id,
+                kind=raw_opn.kind,
+                center=(ox, oy),
+                width_m=ow,
+                angle_deg=_r3(raw_opn.angle_deg % 360.0),
+                connects_space_ids=(near[0], near[1]),
+                is_automatic=False,
+                is_locked=False,
+                staff_only=False,
+                accessibility=AccessibilityAttrs(
+                    wheelchair_accessible=ow >= 0.9,
+                    stretcher_accessible=ow >= 1.2,
+                    verified=False,
+                ),
+                provenance=Provenance(
+                    source=bundle.source_kind,
+                    source_id=bundle.source_id,
+                    source_layer=raw_opn.layer,
+                    confidence=raw_opn.confidence,
+                    status="unverified",
+                ),
+            )
+        )
+        issues.append(
+            VerificationIssue(
+                id=f"iss_opn_{opn_id}",
+                severity="warning",
+                code="UNVERIFIED_DOOR",
+                floor_id=floor_id,
+                entity_ref=VerificationEntityRef(kind="opening", id=opn_id),
+                location=(ox, oy),
+                message=f"Extracted opening candidate ({ow:.2f} m) on layer {raw_opn.layer} requires human verification.",
+            )
+        )
+
     floor = Floor(
         id=floor_id,
         floor_index=floor_index,
@@ -357,7 +444,7 @@ def normalize_and_polygonize(
         transform=transform,
         walls=walls,
         spaces=spaces,
-        openings=[],  # Never silently invent doors.
+        openings=openings,
         pois=pois,
     )
 
@@ -366,6 +453,7 @@ def normalize_and_polygonize(
         "discarded_nonfinite": discarded_nonfinite,
         "discarded_short": discarded_short,
         "duplicate_segments": duplicate_segments,
+        "extracted_openings": len(openings),
         "snap_tol_m": snap_tol_m,
     }
     return floor, issues, warnings
