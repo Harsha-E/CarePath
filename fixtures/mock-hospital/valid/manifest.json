@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0.0",
+  "tenant_id": "tnt_demo_citygen",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "published_at": "2026-12-22T06:00:00Z",
+  "min_client_version": "1.0.0",
+  "files": {
+    "facility": {
+      "path": "facility.json",
+      "sha256": "4f73933b705f9b37ca816518e2a46bf7fb1b02810101d3ee90c5b4126fc63414",
+      "size_bytes": 15156
+    },
+    "nav_graph": {
+      "path": "nav_graph.json",
+      "sha256": "7fcfa70316f162bea5dc7755586583c945edd08706432f1b7ac4dbd8d7daeb28",
+      "size_bytes": 8149
+    },
+    "qr_anchors": {
+      "path": "qr_anchors.json",
+      "sha256": "90c7be624808875374a8e3a92fa5dfcd17ae6f834d35a21b0efda7c8074b432f",
+      "size_bytes": 1681
+    },
+    "search_index": {
+      "path": "search_index.json",
+      "sha256": "f461e61859813c161370c8bc7edf276ce600b58f37214a76d53d4ca83405a70e",
+      "size_bytes": 664
+    }
+  }
+}

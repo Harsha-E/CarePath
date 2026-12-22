@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hospital-platform.local/contracts/v1/bundle_manifest.schema.json",
+  "title": "Published Facility Bundle Manifest (v1.0.0)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tenant_id",
+    "facility_id",
+    "version_id",
+    "published_at",
+    "min_client_version",
+    "files"
+  ],
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "tenant_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "facility_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "version_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "published_at": { "type": "string", "format": "date-time" },
+    "min_client_version": { "type": "string", "minLength": 1 },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["facility", "nav_graph", "qr_anchors", "search_index"],
+      "properties": {
+        "facility": { "$ref": "#/$defs/BundleFile" },
+        "nav_graph": { "$ref": "#/$defs/BundleFile" },
+        "qr_anchors": { "$ref": "#/$defs/BundleFile" },
+        "search_index": { "$ref": "#/$defs/BundleFile" }
+      }
+    }
+  },
+  "$defs": {
+    "BundleFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "size_bytes"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+        "size_bytes": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

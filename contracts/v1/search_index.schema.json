@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hospital-platform.local/contracts/v1/search_index.schema.json",
+  "title": "Published Facility Search Index (v1.0.0)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "facility_id", "version_id", "entries"],
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "facility_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "version_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "keywords", "floor_id", "floor_label", "nav_node_id"],
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+          "label": { "type": "string", "minLength": 1 },
+          "keywords": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "floor_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+          "floor_label": { "type": "string", "minLength": 1 },
+          "nav_node_id": { "$ref": "common.schema.json#/$defs/OpaqueId" }
+        }
+      }
+    }
+  }
+}

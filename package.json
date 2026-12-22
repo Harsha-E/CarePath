@@ -1,0 +1,17 @@
+{
+  "name": "hospital-digitization-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-hospital SaaS platform for accessible indoor digitization and 2.5D navigation",
+  "scripts": {
+    "contracts:validate": "node --experimental-strip-types contracts/ts/validate.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "typescript": "^5.7.2"
+  }
+}

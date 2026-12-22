@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hospital-platform.local/contracts/v1/position_estimate.schema.json",
+  "title": "Mobile Position Estimate Interface (v1.0.0)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "facility_id",
+    "version_id",
+    "building_id",
+    "floor_id",
+    "x",
+    "y",
+    "heading_deg",
+    "accuracy_radius_m",
+    "heading_accuracy_deg",
+    "confidence",
+    "source",
+    "last_anchor_id",
+    "timestamp_ms",
+    "status"
+  ],
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "facility_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "version_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "building_id": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "common.schema.json#/$defs/OpaqueId" }
+      ]
+    },
+    "floor_id": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "common.schema.json#/$defs/OpaqueId" }
+      ]
+    },
+    "target_floor_id": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "common.schema.json#/$defs/OpaqueId" }
+      ]
+    },
+    "x": { "type": ["number", "null"] },
+    "y": { "type": ["number", "null"] },
+    "z_m": { "type": ["number", "null"] },
+    "heading_deg": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "common.schema.json#/$defs/HeadingDeg" }
+      ]
+    },
+    "heading_reference": {
+      "type": "string",
+      "enum": ["facility", "true_north", "relative"]
+    },
+    "accuracy_radius_m": { "type": "number", "minimum": 0 },
+    "heading_accuracy_deg": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "number", "minimum": 0, "maximum": 180 }
+      ]
+    },
+    "confidence": { "$ref": "common.schema.json#/$defs/Confidence" },
+    "source": {
+      "type": "string",
+      "enum": ["qr_anchor", "pdr", "pdr_fused", "manual_pin", "unknown"]
+    },
+    "last_anchor_id": { "type": ["string", "null"] },
+    "sequence": { "type": "integer", "minimum": 0 },
+    "timestamp_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix epoch UTC milliseconds."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["tracking", "low_confidence", "lost", "floor_transition", "version_mismatch"]
+    }
+  },
+  "if": {
+    "properties": {
+      "status": { "enum": ["tracking", "low_confidence"] }
+    }
+  },
+  "then": {
+    "properties": {
+      "building_id": { "type": "string" },
+      "floor_id": { "type": "string" },
+      "x": { "type": "number" },
+      "y": { "type": "number" }
+    }
+  }
+}

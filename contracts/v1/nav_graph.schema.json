@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hospital-platform.local/contracts/v1/nav_graph.schema.json",
+  "title": "Validated Navigation Graph (v1.0.0)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "facility_id", "version_id", "validation", "nodes", "edges"],
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "facility_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "version_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["is_valid", "blocking_errors", "warnings", "connected_components", "validated_at"],
+      "properties": {
+        "is_valid": { "type": "boolean" },
+        "blocking_errors": { "type": "integer", "minimum": 0 },
+        "warnings": { "type": "integer", "minimum": 0 },
+        "connected_components": { "type": "integer", "minimum": 1 },
+        "validated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/NavNode" }
+    },
+    "edges": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/NavEdge" }
+    }
+  },
+  "$defs": {
+    "NavNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "building_id", "floor_id", "x", "y", "z_m", "kind", "verified"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "building_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "floor_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z_m": { "type": "number" },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "entrance",
+            "room_centroid",
+            "doorway",
+            "corridor_waypoint",
+            "junction",
+            "elevator_landing",
+            "stair_landing",
+            "ramp_landing",
+            "qr_anchor",
+            "poi"
+          ]
+        },
+        "space_id": { "type": ["string", "null"] },
+        "label": { "type": ["string", "null"] },
+        "verified": { "type": "boolean" }
+      }
+    },
+    "NavEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "from_node_id",
+        "to_node_id",
+        "bidirectional",
+        "distance_m",
+        "estimated_time_s",
+        "mode",
+        "clear_width_m",
+        "heading_deg",
+        "accessibility",
+        "vertical_connector_id",
+        "instruction_template",
+        "verified"
+      ],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "from_node_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "to_node_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "bidirectional": { "type": "boolean" },
+        "distance_m": { "type": "number", "exclusiveMinimum": 0 },
+        "estimated_time_s": { "type": "number", "exclusiveMinimum": 0 },
+        "mode": {
+          "type": "string",
+          "enum": ["walk", "elevator", "stairs", "ramp", "escalator"]
+        },
+        "clear_width_m": { "type": "number", "exclusiveMinimum": 0 },
+        "heading_deg": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "common.schema.json#/$defs/HeadingDeg" }
+          ]
+        },
+        "accessibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["wheelchair_accessible", "stretcher_accessible", "step_free", "staff_only", "verified"],
+          "properties": {
+            "wheelchair_accessible": { "type": "boolean" },
+            "stretcher_accessible": { "type": "boolean" },
+            "step_free": { "type": "boolean" },
+            "staff_only": { "type": "boolean" },
+            "verified": { "type": "boolean" }
+          }
+        },
+        "vertical_connector_id": { "type": ["string", "null"] },
+        "instruction_template": { "type": ["string", "null"] },
+        "verified": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -1,0 +1,369 @@
+{
+  "schema_version": "1.0.0",
+  "tenant_id": "tnt_demo_citygen",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "status": "published",
+  "name": "City General Hospital (Mock Fixture)",
+  "updated_at": "2026-12-22T06:00:00Z",
+  "provenance_sources": [
+    {
+      "source_id": "src_f0",
+      "filename": "main_block_g.dxf",
+      "format": "dxf",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "uploaded_at": "2026-12-22T05:00:00Z"
+    },
+    {
+      "source_id": "src_f1",
+      "filename": "main_block_l1.dxf",
+      "format": "dxf",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "uploaded_at": "2026-12-22T05:05:00Z"
+    }
+  ],
+  "departments": [
+    { "id": "dep_gen", "name": "General Medicine", "color_hex": "#2563EB" },
+    { "id": "dep_cardio", "name": "Cardiology", "color_hex": "#DC2626" },
+    { "id": "dep_pharm", "name": "Pharmacy", "color_hex": "#059669" }
+  ],
+  "buildings": [
+    {
+      "id": "bld_main",
+      "name": "Main Block",
+      "true_north_offset_deg": 18.5,
+      "north_offset_verified": true,
+      "geo_reference": {
+        "origin_lat": 17.6868,
+        "origin_lng": 83.2185,
+        "magnetic_declination_deg": -0.8
+      },
+      "floors": [
+        {
+          "id": "flr_main_00",
+          "floor_index": 0,
+          "floor_label": "G",
+          "elevation_m": 0.0,
+          "floor_to_floor_height_m": 4.0,
+          "bounds_m": { "min_x": 0.0, "min_y": 0.0, "max_x": 24.0, "max_y": 14.0 },
+          "transform": {
+            "source_units": "mm",
+            "scale_x": 0.001,
+            "scale_y": 0.001,
+            "rotation_deg": 0.0,
+            "translate_x": 0.0,
+            "translate_y": 0.0,
+            "calibration_method": "cad_header",
+            "calibration_verified": true
+          },
+          "walls": [
+            {
+              "id": "wl_f0_south",
+              "centerline": [[0.0, 0.0], [24.0, 0.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f0_north",
+              "centerline": [[0.0, 14.0], [24.0, 14.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f0_west",
+              "centerline": [[0.0, 0.0], [0.0, 14.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f0_east",
+              "centerline": [[24.0, 0.0], [24.0, 14.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f0_corr_n",
+              "centerline": [[0.0, 8.0], [24.0, 8.0]],
+              "thickness_m": 0.15,
+              "height_m": 3.4,
+              "is_exterior": false,
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-WALL", "confidence": 0.96, "status": "verified" }
+            }
+          ],
+          "spaces": [
+            {
+              "id": "spc_f0_lobby",
+              "name": "Main Lobby",
+              "room_code": "G-01",
+              "type": "lobby",
+              "department_id": "dep_gen",
+              "polygon": [[[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0], [0.0, 0.0]]],
+              "label_point": [5.0, 4.0],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-AREA", "confidence": 0.95, "status": "verified" }
+            },
+            {
+              "id": "spc_f0_corr",
+              "name": "Ground Corridor",
+              "room_code": "G-C1",
+              "type": "corridor",
+              "department_id": null,
+              "polygon": [[[10.0, 4.0], [24.0, 4.0], [24.0, 8.0], [10.0, 8.0], [10.0, 4.0]]],
+              "label_point": [17.0, 6.0],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-AREA", "confidence": 0.95, "status": "verified" }
+            },
+            {
+              "id": "spc_f0_pharm",
+              "name": "Pharmacy",
+              "room_code": "G-02",
+              "type": "room",
+              "department_id": "dep_pharm",
+              "polygon": [[[0.0, 8.0], [10.0, 8.0], [10.0, 14.0], [0.0, 14.0], [0.0, 8.0]]],
+              "label_point": [5.0, 11.0],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-AREA", "confidence": 0.94, "status": "verified" }
+            },
+            {
+              "id": "spc_f0_elev_a",
+              "name": "Elevator Bank A",
+              "room_code": "EL-A0",
+              "type": "elevator_shaft",
+              "department_id": null,
+              "polygon": [[[16.0, 8.0], [19.0, 8.0], [19.0, 11.0], [16.0, 11.0], [16.0, 8.0]]],
+              "label_point": [17.5, 9.5],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "manual", "source_id": "src_f0", "confidence": 1.0, "status": "verified" }
+            },
+            {
+              "id": "spc_f0_stair_a",
+              "name": "Stairwell A",
+              "room_code": "ST-A0",
+              "type": "stairwell",
+              "department_id": null,
+              "polygon": [[[20.0, 8.0], [23.0, 8.0], [23.0, 11.0], [20.0, 11.0], [20.0, 8.0]]],
+              "label_point": [21.5, 9.5],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": false, "stretcher_accessible": false, "verified": true },
+              "provenance": { "source": "manual", "source_id": "src_f0", "confidence": 1.0, "status": "verified" }
+            }
+          ],
+          "openings": [
+            {
+              "id": "opn_f0_pharm",
+              "wall_id": "wl_f0_corr_n",
+              "kind": "double_door",
+              "center": [5.0, 8.0],
+              "width_m": 1.6,
+              "angle_deg": 90.0,
+              "connects_space_ids": ["spc_f0_lobby", "spc_f0_pharm"],
+              "is_automatic": true,
+              "is_locked": false,
+              "staff_only": false,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "dxf", "source_id": "src_f0", "source_layer": "A-DOOR", "confidence": 0.92, "status": "verified" }
+            }
+          ],
+          "pois": [
+            {
+              "id": "poi_main_ent",
+              "name": "Main Entrance",
+              "category": "entrance",
+              "space_id": "spc_f0_lobby",
+              "position": [5.0, 0.5],
+              "nav_node_id": "nd_f0_ent",
+              "searchable": true
+            },
+            {
+              "id": "poi_pharm",
+              "name": "Outpatient Pharmacy",
+              "category": "pharmacy",
+              "space_id": "spc_f0_pharm",
+              "position": [5.0, 11.0],
+              "nav_node_id": "nd_f0_pharm",
+              "searchable": true
+            }
+          ]
+        },
+        {
+          "id": "flr_main_01",
+          "floor_index": 1,
+          "floor_label": "1",
+          "elevation_m": 4.0,
+          "floor_to_floor_height_m": 4.0,
+          "bounds_m": { "min_x": 0.0, "min_y": 0.0, "max_x": 24.0, "max_y": 14.0 },
+          "transform": {
+            "source_units": "mm",
+            "scale_x": 0.001,
+            "scale_y": 0.001,
+            "rotation_deg": 0.0,
+            "translate_x": 0.0,
+            "translate_y": 0.0,
+            "calibration_method": "cad_header",
+            "calibration_verified": true
+          },
+          "walls": [
+            {
+              "id": "wl_f1_south",
+              "centerline": [[0.0, 0.0], [24.0, 0.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f1", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f1_north",
+              "centerline": [[0.0, 14.0], [24.0, 14.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f1", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f1_west",
+              "centerline": [[0.0, 0.0], [0.0, 14.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f1", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f1_east",
+              "centerline": [[24.0, 0.0], [24.0, 14.0]],
+              "thickness_m": 0.25,
+              "height_m": 3.4,
+              "is_exterior": true,
+              "provenance": { "source": "dxf", "source_id": "src_f1", "source_layer": "A-WALL", "confidence": 0.98, "status": "verified" }
+            },
+            {
+              "id": "wl_f1_corr_n",
+              "centerline": [[0.0, 8.0], [24.0, 8.0]],
+              "thickness_m": 0.15,
+              "height_m": 3.4,
+              "is_exterior": false,
+              "provenance": { "source": "dxf", "source_id": "src_f1", "source_layer": "A-WALL", "confidence": 0.96, "status": "verified" }
+            }
+          ],
+          "spaces": [
+            {
+              "id": "spc_f1_corr",
+              "name": "Level 1 Corridor",
+              "room_code": "1-C1",
+              "type": "corridor",
+              "department_id": null,
+              "polygon": [[[4.0, 4.0], [24.0, 4.0], [24.0, 8.0], [4.0, 8.0], [4.0, 4.0]]],
+              "label_point": [14.0, 6.0],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "dxf", "source_id": "src_f1", "source_layer": "A-AREA", "confidence": 0.95, "status": "verified" }
+            },
+            {
+              "id": "spc_f1_cardio",
+              "name": "Cardiology OPD 101",
+              "room_code": "101",
+              "type": "room",
+              "department_id": "dep_cardio",
+              "polygon": [[[2.0, 8.0], [10.0, 8.0], [10.0, 14.0], [2.0, 14.0], [2.0, 8.0]]],
+              "label_point": [6.0, 11.0],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "dxf", "source_id": "src_f1", "source_layer": "A-AREA", "confidence": 0.95, "status": "verified" }
+            },
+            {
+              "id": "spc_f1_elev_a",
+              "name": "Elevator Bank A",
+              "room_code": "EL-A1",
+              "type": "elevator_shaft",
+              "department_id": null,
+              "polygon": [[[16.0, 8.0], [19.0, 8.0], [19.0, 11.0], [16.0, 11.0], [16.0, 8.0]]],
+              "label_point": [17.5, 9.5],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "manual", "source_id": "src_f1", "confidence": 1.0, "status": "verified" }
+            },
+            {
+              "id": "spc_f1_stair_a",
+              "name": "Stairwell A",
+              "room_code": "ST-A1",
+              "type": "stairwell",
+              "department_id": null,
+              "polygon": [[[20.0, 8.0], [23.0, 8.0], [23.0, 11.0], [20.0, 11.0], [20.0, 8.0]]],
+              "label_point": [21.5, 9.5],
+              "is_navigable": true,
+              "accessibility": { "wheelchair_accessible": false, "stretcher_accessible": false, "verified": true },
+              "provenance": { "source": "manual", "source_id": "src_f1", "confidence": 1.0, "status": "verified" }
+            }
+          ],
+          "openings": [
+            {
+              "id": "opn_f1_cardio",
+              "wall_id": "wl_f1_corr_n",
+              "kind": "door",
+              "center": [6.0, 8.0],
+              "width_m": 1.2,
+              "angle_deg": 90.0,
+              "connects_space_ids": ["spc_f1_corr", "spc_f1_cardio"],
+              "is_automatic": false,
+              "is_locked": false,
+              "staff_only": false,
+              "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "verified": true },
+              "provenance": { "source": "manual", "source_id": "src_f1", "confidence": 1.0, "status": "verified" }
+            }
+          ],
+          "pois": [
+            {
+              "id": "poi_cardio_101",
+              "name": "Cardiology OPD 101",
+              "category": "opd",
+              "space_id": "spc_f1_cardio",
+              "position": [6.0, 11.0],
+              "nav_node_id": "nd_f1_cardio",
+              "searchable": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "vertical_connectors": [
+    {
+      "id": "vc_elev_a",
+      "name": "Elevator Bank A",
+      "kind": "elevator",
+      "wheelchair_accessible": true,
+      "stretcher_accessible": true,
+      "operational": true,
+      "stops": [
+        { "floor_id": "flr_main_00", "space_id": "spc_f0_elev_a", "nav_node_id": "nd_f0_elev_a" },
+        { "floor_id": "flr_main_01", "space_id": "spc_f1_elev_a", "nav_node_id": "nd_f1_elev_a" }
+      ],
+      "verified": true
+    },
+    {
+      "id": "vc_stair_a",
+      "name": "Stairwell A",
+      "kind": "stairs",
+      "wheelchair_accessible": false,
+      "stretcher_accessible": false,
+      "operational": true,
+      "stops": [
+        { "floor_id": "flr_main_00", "space_id": "spc_f0_stair_a", "nav_node_id": "nd_f0_stair_a" },
+        { "floor_id": "flr_main_01", "space_id": "spc_f1_stair_a", "nav_node_id": "nd_f1_stair_a" }
+      ],
+      "verified": true
+    }
+  ],
+  "verification_issues": []
+}

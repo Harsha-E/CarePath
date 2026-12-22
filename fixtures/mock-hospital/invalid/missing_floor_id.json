@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "building_id": "bld_main",
+  "x": 5.0,
+  "y": 0.5,
+  "heading_deg": 0.0,
+  "accuracy_radius_m": 0.5,
+  "heading_accuracy_deg": 5.0,
+  "confidence": 0.95,
+  "source": "qr_anchor",
+  "last_anchor_id": "qra_001",
+  "timestamp_ms": 1734847200000,
+  "status": "tracking"
+}

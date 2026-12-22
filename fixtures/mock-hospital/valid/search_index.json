@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0.0",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "entries": [
+    { "id": "poi_main_ent", "label": "Main Entrance", "keywords": ["entrance", "lobby", "ground"], "floor_id": "flr_main_00", "floor_label": "G", "nav_node_id": "nd_f0_ent" },
+    { "id": "poi_pharm", "label": "Outpatient Pharmacy", "keywords": ["pharmacy", "medicine", "g-02"], "floor_id": "flr_main_00", "floor_label": "G", "nav_node_id": "nd_f0_pharm" },
+    { "id": "poi_cardio_101", "label": "Cardiology OPD 101", "keywords": ["cardiology", "heart", "101", "opd"], "floor_id": "flr_main_01", "floor_label": "1", "nav_node_id": "nd_f1_cardio" }
+  ]
+}

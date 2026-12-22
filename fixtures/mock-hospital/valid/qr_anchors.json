@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0.0",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "anchors": [
+    {
+      "id": "qra_001",
+      "short_code": "MB-G-ENT",
+      "building_id": "bld_main",
+      "floor_id": "flr_main_00",
+      "nav_node_id": "nd_f0_ent",
+      "position": { "x": 5.0, "y": 0.5, "z_m": 0.0 },
+      "mount_height_m": 1.4,
+      "facing_heading_deg": 180.0,
+      "qr_url": "https://map.example.com/v/citygen/a/MB-G-ENT",
+      "qr_payload": { "v": 1, "fac": "fac_citygen_01", "ver": "ver_0001", "qra": "qra_001" },
+      "verified": true,
+      "last_verified_at": "2026-12-22T05:50:00Z"
+    },
+    {
+      "id": "qra_002",
+      "short_code": "MB-G-ELEVA",
+      "building_id": "bld_main",
+      "floor_id": "flr_main_00",
+      "nav_node_id": "nd_f0_corr_j",
+      "position": { "x": 17.5, "y": 6.0, "z_m": 0.0 },
+      "mount_height_m": 1.4,
+      "facing_heading_deg": 180.0,
+      "qr_url": "https://map.example.com/v/citygen/a/MB-G-ELEVA",
+      "qr_payload": { "v": 1, "fac": "fac_citygen_01", "ver": "ver_0001", "qra": "qra_002" },
+      "verified": true,
+      "last_verified_at": "2026-12-22T05:51:00Z"
+    },
+    {
+      "id": "qra_003",
+      "short_code": "MB-L1-ELEVA",
+      "building_id": "bld_main",
+      "floor_id": "flr_main_01",
+      "nav_node_id": "nd_f1_corr_j",
+      "position": { "x": 17.5, "y": 6.0, "z_m": 4.0 },
+      "mount_height_m": 1.4,
+      "facing_heading_deg": 0.0,
+      "qr_url": "https://map.example.com/v/citygen/a/MB-L1-ELEVA",
+      "qr_payload": { "v": 1, "fac": "fac_citygen_01", "ver": "ver_0001", "qra": "qra_003" },
+      "verified": true,
+      "last_verified_at": "2026-12-22T05:52:00Z"
+    }
+  ]
+}

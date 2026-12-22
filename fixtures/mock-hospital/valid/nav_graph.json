@@ -1,0 +1,93 @@
+{
+  "schema_version": "1.0.0",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "validation": {
+    "is_valid": true,
+    "blocking_errors": 0,
+    "warnings": 0,
+    "connected_components": 1,
+    "validated_at": "2026-12-22T06:00:00Z"
+  },
+  "nodes": [
+    { "id": "nd_f0_ent", "building_id": "bld_main", "floor_id": "flr_main_00", "x": 5.0, "y": 0.5, "z_m": 0.0, "kind": "entrance", "space_id": "spc_f0_lobby", "label": "Main Entrance", "verified": true },
+    { "id": "nd_f0_lobby", "building_id": "bld_main", "floor_id": "flr_main_00", "x": 5.0, "y": 6.0, "z_m": 0.0, "kind": "junction", "space_id": "spc_f0_lobby", "label": "Main Lobby Center", "verified": true },
+    { "id": "nd_f0_pharm", "building_id": "bld_main", "floor_id": "flr_main_00", "x": 5.0, "y": 11.0, "z_m": 0.0, "kind": "poi", "space_id": "spc_f0_pharm", "label": "Pharmacy", "verified": true },
+    { "id": "nd_f0_corr_j", "building_id": "bld_main", "floor_id": "flr_main_00", "x": 17.5, "y": 6.0, "z_m": 0.0, "kind": "junction", "space_id": "spc_f0_corr", "label": "Ground Elevator Lobby", "verified": true },
+    { "id": "nd_f0_elev_a", "building_id": "bld_main", "floor_id": "flr_main_00", "x": 17.5, "y": 9.5, "z_m": 0.0, "kind": "elevator_landing", "space_id": "spc_f0_elev_a", "label": "Elevator A (G)", "verified": true },
+    { "id": "nd_f0_stair_a", "building_id": "bld_main", "floor_id": "flr_main_00", "x": 21.5, "y": 9.5, "z_m": 0.0, "kind": "stair_landing", "space_id": "spc_f0_stair_a", "label": "Stairs A (G)", "verified": true },
+    { "id": "nd_f1_elev_a", "building_id": "bld_main", "floor_id": "flr_main_01", "x": 17.5, "y": 9.5, "z_m": 4.0, "kind": "elevator_landing", "space_id": "spc_f1_elev_a", "label": "Elevator A (L1)", "verified": true },
+    { "id": "nd_f1_stair_a", "building_id": "bld_main", "floor_id": "flr_main_01", "x": 21.5, "y": 9.5, "z_m": 4.0, "kind": "stair_landing", "space_id": "spc_f1_stair_a", "label": "Stairs A (L1)", "verified": true },
+    { "id": "nd_f1_corr_j", "building_id": "bld_main", "floor_id": "flr_main_01", "x": 17.5, "y": 6.0, "z_m": 4.0, "kind": "junction", "space_id": "spc_f1_corr", "label": "L1 Elevator Lobby", "verified": true },
+    { "id": "nd_f1_cardio_door", "building_id": "bld_main", "floor_id": "flr_main_01", "x": 6.0, "y": 6.0, "z_m": 4.0, "kind": "corridor_waypoint", "space_id": "spc_f1_corr", "label": "Outside Cardiology 101", "verified": true },
+    { "id": "nd_f1_cardio", "building_id": "bld_main", "floor_id": "flr_main_01", "x": 6.0, "y": 11.0, "z_m": 4.0, "kind": "room_centroid", "space_id": "spc_f1_cardio", "label": "Cardiology OPD 101", "verified": true }
+  ],
+  "edges": [
+    {
+      "id": "ed_f0_1", "from_node_id": "nd_f0_ent", "to_node_id": "nd_f0_lobby", "bidirectional": true,
+      "distance_m": 5.5, "estimated_time_s": 4.6, "mode": "walk", "clear_width_m": 3.0, "heading_deg": 0.0,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Walk straight into the Main Lobby.", "verified": true
+    },
+    {
+      "id": "ed_f0_2", "from_node_id": "nd_f0_lobby", "to_node_id": "nd_f0_pharm", "bidirectional": true,
+      "distance_m": 5.0, "estimated_time_s": 4.2, "mode": "walk", "clear_width_m": 1.6, "heading_deg": 0.0,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Proceed ahead to the Pharmacy.", "verified": true
+    },
+    {
+      "id": "ed_f0_3", "from_node_id": "nd_f0_lobby", "to_node_id": "nd_f0_corr_j", "bidirectional": true,
+      "distance_m": 12.5, "estimated_time_s": 10.4, "mode": "walk", "clear_width_m": 3.5, "heading_deg": 90.0,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Follow the Ground Corridor east toward Elevator Bank A.", "verified": true
+    },
+    {
+      "id": "ed_f0_4", "from_node_id": "nd_f0_corr_j", "to_node_id": "nd_f0_elev_a", "bidirectional": true,
+      "distance_m": 3.5, "estimated_time_s": 3.0, "mode": "walk", "clear_width_m": 2.4, "heading_deg": 0.0,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Enter Elevator Bank A.", "verified": true
+    },
+    {
+      "id": "ed_f0_5", "from_node_id": "nd_f0_corr_j", "to_node_id": "nd_f0_stair_a", "bidirectional": true,
+      "distance_m": 5.315, "estimated_time_s": 4.4, "mode": "walk", "clear_width_m": 2.0, "heading_deg": 48.81,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Proceed to Stairwell A.", "verified": true
+    },
+    {
+      "id": "ed_vc_elev_a", "from_node_id": "nd_f0_elev_a", "to_node_id": "nd_f1_elev_a", "bidirectional": true,
+      "distance_m": 4.0, "estimated_time_s": 18.0, "mode": "elevator", "clear_width_m": 1.6, "heading_deg": null,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": "vc_elev_a", "instruction_template": "Take Elevator Bank A to Floor 1.", "verified": true
+    },
+    {
+      "id": "ed_vc_stair_a", "from_node_id": "nd_f0_stair_a", "to_node_id": "nd_f1_stair_a", "bidirectional": true,
+      "distance_m": 6.5, "estimated_time_s": 22.0, "mode": "stairs", "clear_width_m": 1.5, "heading_deg": null,
+      "accessibility": { "wheelchair_accessible": false, "stretcher_accessible": false, "step_free": false, "staff_only": false, "verified": true },
+      "vertical_connector_id": "vc_stair_a", "instruction_template": "Take Stairwell A to Floor 1.", "verified": true
+    },
+    {
+      "id": "ed_f1_1", "from_node_id": "nd_f1_elev_a", "to_node_id": "nd_f1_corr_j", "bidirectional": true,
+      "distance_m": 3.5, "estimated_time_s": 3.0, "mode": "walk", "clear_width_m": 2.4, "heading_deg": 180.0,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Exit Elevator Bank A into the Level 1 Corridor.", "verified": true
+    },
+    {
+      "id": "ed_f1_2", "from_node_id": "nd_f1_stair_a", "to_node_id": "nd_f1_corr_j", "bidirectional": true,
+      "distance_m": 5.315, "estimated_time_s": 4.4, "mode": "walk", "clear_width_m": 2.0, "heading_deg": 228.81,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Exit Stairwell A into the Level 1 Corridor.", "verified": true
+    },
+    {
+      "id": "ed_f1_3", "from_node_id": "nd_f1_corr_j", "to_node_id": "nd_f1_cardio_door", "bidirectional": true,
+      "distance_m": 11.5, "estimated_time_s": 9.6, "mode": "walk", "clear_width_m": 3.5, "heading_deg": 270.0,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Walk west along the Level 1 Corridor to Cardiology OPD 101.", "verified": true
+    },
+    {
+      "id": "ed_f1_4", "from_node_id": "nd_f1_cardio_door", "to_node_id": "nd_f1_cardio", "bidirectional": true,
+      "distance_m": 5.0, "estimated_time_s": 4.2, "mode": "walk", "clear_width_m": 1.2, "heading_deg": 0.0,
+      "accessibility": { "wheelchair_accessible": true, "stretcher_accessible": true, "step_free": true, "staff_only": false, "verified": true },
+      "vertical_connector_id": null, "instruction_template": "Turn into Cardiology OPD 101.", "verified": true
+    }
+  ]
+}

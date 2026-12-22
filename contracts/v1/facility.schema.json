@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hospital-platform.local/contracts/v1/facility.schema.json",
+  "title": "Canonical Hospital Facility Model (v1.0.0)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tenant_id",
+    "facility_id",
+    "version_id",
+    "status",
+    "name",
+    "updated_at",
+    "provenance_sources",
+    "departments",
+    "buildings",
+    "vertical_connectors",
+    "verification_issues"
+  ],
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "tenant_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "facility_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "version_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "status": { "type": "string", "enum": ["draft", "published"] },
+    "name": { "type": "string", "minLength": 1 },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "provenance_sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_id", "filename", "format", "sha256", "uploaded_at"],
+        "properties": {
+          "source_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+          "filename": { "type": "string", "minLength": 1 },
+          "format": {
+            "type": "string",
+            "enum": ["dxf", "svg", "pdf_vector", "pdf_raster", "png", "jpg"]
+          },
+          "sha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+          "uploaded_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "departments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "color_hex"],
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+          "name": { "type": "string", "minLength": 1 },
+          "color_hex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+        }
+      }
+    },
+    "buildings": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Building" }
+    },
+    "vertical_connectors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/VerticalConnector" }
+    },
+    "verification_issues": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/VerificationIssue" }
+    }
+  },
+  "$defs": {
+    "Building": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "true_north_offset_deg",
+        "north_offset_verified",
+        "geo_reference",
+        "floors"
+      ],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "name": { "type": "string", "minLength": 1 },
+        "true_north_offset_deg": { "$ref": "common.schema.json#/$defs/HeadingDeg" },
+        "north_offset_verified": { "type": "boolean" },
+        "geo_reference": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["origin_lat", "origin_lng"],
+              "properties": {
+                "origin_lat": { "type": "number", "minimum": -90, "maximum": 90 },
+                "origin_lng": { "type": "number", "minimum": -180, "maximum": 180 },
+                "magnetic_declination_deg": { "type": ["number", "null"] }
+              }
+            }
+          ]
+        },
+        "floors": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Floor" }
+        }
+      }
+    },
+    "Floor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "floor_index",
+        "floor_label",
+        "elevation_m",
+        "floor_to_floor_height_m",
+        "bounds_m",
+        "transform",
+        "walls",
+        "spaces",
+        "openings",
+        "pois"
+      ],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "floor_index": { "type": "integer" },
+        "floor_label": { "type": "string", "minLength": 1 },
+        "elevation_m": { "type": "number" },
+        "floor_to_floor_height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "bounds_m": { "$ref": "common.schema.json#/$defs/Bounds2D" },
+        "transform": { "$ref": "common.schema.json#/$defs/CoordinateTransform" },
+        "walls": { "type": "array", "items": { "$ref": "#/$defs/Wall" } },
+        "spaces": { "type": "array", "items": { "$ref": "#/$defs/Space" } },
+        "openings": { "type": "array", "items": { "$ref": "#/$defs/Opening" } },
+        "pois": { "type": "array", "items": { "$ref": "#/$defs/POI" } }
+      }
+    },
+    "Wall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "centerline", "thickness_m", "height_m", "is_exterior", "provenance"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "centerline": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "common.schema.json#/$defs/Point2D" }
+        },
+        "thickness_m": { "type": "number", "exclusiveMinimum": 0 },
+        "height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "is_exterior": { "type": "boolean" },
+        "provenance": { "$ref": "common.schema.json#/$defs/Provenance" }
+      }
+    },
+    "Space": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "type",
+        "polygon",
+        "label_point",
+        "is_navigable",
+        "accessibility",
+        "provenance"
+      ],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "name": { "type": "string", "minLength": 1 },
+        "room_code": { "type": ["string", "null"] },
+        "type": {
+          "type": "string",
+          "enum": [
+            "room",
+            "corridor",
+            "lobby",
+            "waiting",
+            "elevator_shaft",
+            "stairwell",
+            "ramp",
+            "restroom",
+            "restricted",
+            "outdoor",
+            "service"
+          ]
+        },
+        "department_id": { "type": ["string", "null"] },
+        "polygon": { "$ref": "common.schema.json#/$defs/Polygon2D" },
+        "holes": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/Ring2D" }
+        },
+        "label_point": { "$ref": "common.schema.json#/$defs/Point2D" },
+        "is_navigable": { "type": "boolean" },
+        "accessibility": { "$ref": "common.schema.json#/$defs/AccessibilityAttrs" },
+        "provenance": { "$ref": "common.schema.json#/$defs/Provenance" }
+      }
+    },
+    "Opening": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "center",
+        "width_m",
+        "angle_deg",
+        "connects_space_ids",
+        "is_automatic",
+        "is_locked",
+        "staff_only",
+        "accessibility",
+        "provenance"
+      ],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "wall_id": { "type": ["string", "null"] },
+        "kind": {
+          "type": "string",
+          "enum": ["door", "double_door", "sliding_door", "archway", "emergency_exit"]
+        },
+        "center": { "$ref": "common.schema.json#/$defs/Point2D" },
+        "width_m": { "type": "number", "exclusiveMinimum": 0 },
+        "angle_deg": { "$ref": "common.schema.json#/$defs/HeadingDeg" },
+        "connects_space_ids": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "$ref": "common.schema.json#/$defs/OpaqueId" }
+        },
+        "is_automatic": { "type": "boolean" },
+        "is_locked": { "type": "boolean" },
+        "staff_only": { "type": "boolean" },
+        "accessibility": { "$ref": "common.schema.json#/$defs/AccessibilityAttrs" },
+        "provenance": { "$ref": "common.schema.json#/$defs/Provenance" }
+      }
+    },
+    "POI": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "category", "space_id", "position", "nav_node_id", "searchable"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "name": { "type": "string", "minLength": 1 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "reception",
+            "pharmacy",
+            "imaging",
+            "lab",
+            "restroom",
+            "water",
+            "helpdesk",
+            "opd",
+            "clinic",
+            "entrance",
+            "exit"
+          ]
+        },
+        "space_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "position": { "$ref": "common.schema.json#/$defs/Point2D" },
+        "nav_node_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "searchable": { "type": "boolean" }
+      }
+    },
+    "VerticalConnector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "wheelchair_accessible",
+        "stretcher_accessible",
+        "operational",
+        "stops",
+        "verified"
+      ],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["elevator", "stairs", "ramp", "escalator"] },
+        "wheelchair_accessible": { "type": "boolean" },
+        "stretcher_accessible": { "type": "boolean" },
+        "operational": { "type": "boolean" },
+        "stops": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["floor_id", "space_id", "nav_node_id"],
+            "properties": {
+              "floor_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "common.schema.json#/$defs/OpaqueId" }
+          ]
+        },
+              "space_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+              "nav_node_id": { "$ref": "common.schema.json#/$defs/OpaqueId" }
+            }
+          }
+        },
+        "verified": { "type": "boolean" }
+      }
+    },
+    "VerificationIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "code", "floor_id", "entity_ref", "location", "message"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "severity": { "type": "string", "enum": ["blocking", "warning", "info"] },
+        "code": {
+          "type": "string",
+          "enum": [
+            "DISCONNECTED_ROOM",
+            "UNVERIFIED_DOOR",
+            "UNLINKED_VERTICAL_CONNECTOR",
+            "UNCALIBRATED_SCALE",
+            "MISSING_ACCESSIBILITY",
+            "UNVERIFIED_QR_ANCHOR",
+            "WALL_GAP",
+            "OVERLAPPING_SPACE",
+            "MISSING_NORTH_OFFSET"
+          ]
+        },
+        "floor_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "common.schema.json#/$defs/OpaqueId" }
+          ]
+        },
+        "entity_ref": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["space", "wall", "opening", "nav_node", "nav_edge", "qr_anchor", "floor", "vertical_connector"]
+            },
+            "id": { "$ref": "common.schema.json#/$defs/OpaqueId" }
+          }
+        },
+        "location": { "$ref": "common.schema.json#/$defs/Point2D" },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

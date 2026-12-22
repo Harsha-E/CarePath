@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "building_id": null,
+  "floor_id": null,
+  "target_floor_id": null,
+  "x": null,
+  "y": null,
+  "z_m": null,
+  "heading_deg": null,
+  "heading_reference": "relative",
+  "accuracy_radius_m": 99.0,
+  "heading_accuracy_deg": null,
+  "confidence": 0.0,
+  "source": "unknown",
+  "last_anchor_id": null,
+  "sequence": 0,
+  "timestamp_ms": 1734847195000,
+  "status": "lost"
+}

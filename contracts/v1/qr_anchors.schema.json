@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hospital-platform.local/contracts/v1/qr_anchors.schema.json",
+  "title": "Verified QR Anchors (v1.0.0)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "facility_id", "version_id", "anchors"],
+  "properties": {
+    "schema_version": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "facility_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "version_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+    "anchors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/QrAnchor" }
+    }
+  },
+  "$defs": {
+    "QrAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "short_code",
+        "building_id",
+        "floor_id",
+        "nav_node_id",
+        "position",
+        "mount_height_m",
+        "facing_heading_deg",
+        "qr_url",
+        "qr_payload",
+        "verified",
+        "last_verified_at"
+      ],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "short_code": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "building_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "floor_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "nav_node_id": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+        "position": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "z_m"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "z_m": { "type": "number" }
+          }
+        },
+        "mount_height_m": { "type": "number", "minimum": 0.2, "maximum": 4.0 },
+        "facing_heading_deg": { "$ref": "common.schema.json#/$defs/HeadingDeg" },
+        "qr_url": { "type": "string", "format": "uri" },
+        "qr_payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "fac", "ver", "qra"],
+          "properties": {
+            "v": { "type": "integer", "const": 1 },
+            "fac": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+            "ver": { "$ref": "common.schema.json#/$defs/OpaqueId" },
+            "qra": { "$ref": "common.schema.json#/$defs/OpaqueId" }
+          }
+        },
+        "verified": { "type": "boolean" },
+        "last_verified_at": { "type": ["string", "null"], "format": "date-time" }
+      }
+    }
+  }
+}

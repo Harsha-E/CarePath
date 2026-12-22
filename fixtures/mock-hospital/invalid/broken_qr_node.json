@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "facility_id": "fac_citygen_01",
+  "version_id": "ver_0001",
+  "anchors": [
+    {
+      "id": "qra_broken",
+      "short_code": "BAD-01",
+      "building_id": "bld_main",
+      "floor_id": "flr_main_00",
+      "nav_node_id": "nd_does_not_exist",
+      "position": { "x": 1.0, "y": 1.0, "z_m": 0.0 },
+      "mount_height_m": 1.4,
+      "facing_heading_deg": 0.0,
+      "qr_url": "https://map.example.com/v/citygen/a/BAD-01",
+      "qr_payload": { "v": 1, "fac": "fac_citygen_01", "ver": "ver_0001", "qra": "qra_broken" },
+      "verified": true,
+      "last_verified_at": "2026-12-22T05:50:00Z"
+    }
+  ]
+}
