@@ -1,0 +1,9 @@
+{
+  "name": "CarePath Indoor Navigation",
+  "short_name": "CarePath",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EDF2F7",
+  "theme_color": "#28B5A8",
+  "description": "Verified indoor facility wayfinding & 2.5D digital twin portal."
+}

@@ -5,9 +5,10 @@ import type { AuthUser } from "../lib/types.ts";
 
 interface Props {
   onAuthenticate: (user: AuthUser) => void;
+  onOpenVisitor?: () => void;
 }
 
-export function AuthScreen({ onAuthenticate }: Props) {
+export function AuthScreen({ onAuthenticate, onOpenVisitor }: Props) {
   useLenis();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [hasSwitched, setHasSwitched] = useState(false);
@@ -234,6 +235,22 @@ export function AuthScreen({ onAuthenticate }: Props) {
               {submitting ? "Please wait..." : isRegister ? "Create account" : "Sign in"}
             </button>
           </form>
+
+          {onOpenVisitor && (
+            <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid rgba(30,39,56,0.08)", textAlign: "center" }}>
+              <div style={{ fontSize: 12, color: "var(--text-subtle)", marginBottom: 8 }}>
+                Visiting campus? No login required.
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ width: "100%", justifyContent: "center", fontWeight: 700 }}
+                onClick={onOpenVisitor}
+              >
+                Open GVP Rushikonda Visitor Wayfinding →
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

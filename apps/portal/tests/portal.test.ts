@@ -13,6 +13,13 @@ import {
 } from "../src/lib/jobStateMachine.ts";
 import { validateFacilityForPublish } from "../src/lib/publishValidator.ts";
 import { computeRoute } from "../src/lib/router.ts";
+import { createCollegeBuildingProject, GVP_LAYOUT_REV } from "../src/lib/collegeBuilding.ts";
+import { upgradeLegacyGvpProject } from "../src/lib/pipelines/orientationCalibration.ts";
+import { pointInRing } from "../src/lib/arch3d/placementEngine.ts";
+import {
+  facilityMetersToGps,
+  gpsToFacilityMeters,
+} from "../src/lib/pipelines/coordinateTransform.ts";
 import {
   deserializeProjectFromFirestore,
   FIRESTORE_MAX_DOC_BYTES,
@@ -195,6 +202,146 @@ test("Firestore codec eliminates nested arrays and round-trips HospitalProject c
   }));
   const tooBig = serializeProjectForFirestore(huge);
   assert.equal(tooBig.ok, false);
+});
+
+test("GVP campus carries WGS-84 GPS geo_reference and round-trips local meters <-> GPS accurately", () => {
+  const gvp = createCollegeBuildingProject("tnt_gvp", "Test");
+  const bld = gvp.draft.buildings[0];
+  assert.ok(bld.geo_reference, "GVP building must carry Rushikonda geo_reference");
+  assert.ok(Math.abs(bld.geo_reference.origin_lat - 17.777413) < 1e-4);
+  assert.ok(Math.abs(bld.geo_reference.origin_lng - 83.375203) < 1e-4);
+
+  const gps = facilityMetersToGps(30.75, 12.5, bld.geo_reference, bld.true_north_offset_deg);
+  const back = gpsToFacilityMeters(gps.lat, gps.lng, bld.geo_reference, bld.true_north_offset_deg);
+  assert.ok(Math.abs(back.x - 30.75) < 0.25, `Expected ~30.75, got ${back.x}`);
+  assert.ok(Math.abs(back.y - 12.5) < 0.25, `Expected ~12.5, got ${back.y}`);
+});
+
+test("GVP 3-floor layout has flush exterior shells, zero courtyard/wall-crossing corridor edges, and realistic 601->602 route", () => {
+  const gvp = createCollegeBuildingProject("tnt_gvp", "Verifier");
+  const floors = gvp.draft.buildings[0].floors;
+  assert.equal(floors.length, 3);
+
+  // 1. Verify every room's center & inward-inset corners lie strictly inside its floor's extLoop (zero sliced rooms!)
+  for (const flr of floors) {
+    const extWall = flr.walls.find((w) => w.is_exterior);
+    assert.ok(extWall, `Missing exterior wall on ${flr.id}`);
+    assert.equal(extWall.provenance.source_layer, GVP_LAYOUT_REV);
+    for (const sp of flr.spaces) {
+      const ring = sp.polygon[0];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of ring) {
+        minX = Math.min(minX, x); minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+      }
+      const eps = 0.05;
+      const pts: Array<[number, number]> = [
+        [(minX + maxX) / 2, (minY + maxY) / 2],
+        [minX + eps, minY + eps],
+        [maxX - eps, minY + eps],
+        [maxX - eps, maxY - eps],
+        [minX + eps, maxY - eps],
+      ];
+      for (const pt of pts) {
+        assert.equal(
+          pointInRing(pt, extWall.centerline),
+          true,
+          `Space ${sp.id} (${sp.name}) on ${flr.floor_label} extends OUTSIDE exterior wall at (${pt[0]}, ${pt[1]})`
+        );
+      }
+    }
+  }
+
+  // 2. Verify 601 Auditorium -> 602 CE-HOD routes directly around the SW corridor corner (~13 m, NOT 47.7 m!)
+  const r601to602 = computeRoute(gvp.nav_graph_draft, "nd_sp_601", "nd_sp_602", {
+    stepFreeOnly: true,
+    allowUnverified: true,
+  });
+  assert.equal(r601to602.found, true, "Route 601 -> 602 must exist");
+  assert.ok(
+    r601to602.totalDistanceM < 15.5,
+    `601 -> 602 must be a direct ~13m hallway turn, got ${r601to602.totalDistanceM}m`
+  );
+  for (const n of r601to602.nodes) {
+    assert.ok(n.x <= 16.0, `601 -> 602 detoured east to x=${n.x} instead of local SW corner`);
+  }
+
+  // 3. Verify EVERY corridor-to-corridor / doorway-to-corridor walk edge stays out of room & courtyard interiors!
+  const nodeMap = new Map(gvp.nav_graph_draft.nodes.map((n) => [n.id, n]));
+  for (const flr of floors) {
+    const nonCorridorBoxes = flr.spaces
+      .filter((s) => s.type !== "corridor")
+      .map((s) => {
+        const ring = s.polygon[0];
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const [x, y] of ring) {
+          minX = Math.min(minX, x); minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+        }
+        return { id: s.id, name: s.name, type: s.type, minX, minY, maxX, maxY };
+      });
+
+    for (const edge of gvp.nav_graph_draft.edges) {
+      if (edge.mode !== "walk") continue;
+      const a = nodeMap.get(edge.from_node_id)!;
+      const b = nodeMap.get(edge.to_node_id)!;
+      if (a.floor_id !== flr.id || b.floor_id !== flr.id) continue;
+      // Only room_centroid <-> doorway edges are allowed inside their own room; stair_landing inside its own stairwell.
+      const allowedSpaceIds = new Set<string>();
+      if (a.kind === "room_centroid" || a.kind === "stair_landing") {
+        if (a.space_id) allowedSpaceIds.add(a.space_id);
+      }
+      if (b.kind === "room_centroid" || b.kind === "stair_landing") {
+        if (b.space_id) allowedSpaceIds.add(b.space_id);
+      }
+
+      // Sample 25 interior points along segment (a -> b)
+      for (let k = 1; k < 25; k++) {
+        const t = k / 25;
+        const px = a.x + (b.x - a.x) * t;
+        const py = a.y + (b.y - a.y) * t;
+        for (const box of nonCorridorBoxes) {
+          if (allowedSpaceIds.has(box.id)) continue;
+          const insideStrict =
+            px > box.minX + 0.08 &&
+            px < box.maxX - 0.08 &&
+            py > box.minY + 0.08 &&
+            py < box.maxY - 0.08;
+          assert.equal(
+            insideStrict,
+            false,
+            `Edge ${edge.id} (${a.x},${a.y})->(${b.x},${b.y}) cuts through ${box.name} [${box.minX},${box.minY},${box.maxX},${box.maxY}] on Floor ${flr.floor_label}`
+          );
+        }
+      }
+    }
+  }
+
+  // 4. Verify EVERY room_centroid across all 3 floors is reachable from Main Entrance (GVP-G-ENT)!
+  const roomNodes = gvp.nav_graph_draft.nodes.filter((n) => n.kind === "room_centroid");
+  assert.ok(roomNodes.length >= 60, `Expected full ~65 GVP rooms across 3 floors, got ${roomNodes.length}`);
+  for (const rn of roomNodes) {
+    const route = computeRoute(gvp.nav_graph_draft, "nd_flr_bsr_06_spine", rn.id, {
+      stepFreeOnly: false,
+      allowUnverified: true,
+    });
+    assert.equal(route.found, true, `Room ${rn.label ?? rn.id} (${rn.floor_id}) unreachable from GVP-G-ENT`);
+  }
+
+  // 5. Verify legacy star-spoke GVP snapshots auto-upgrade cleanly via upgradeLegacyGvpProject
+  const legacy = structuredClone(gvp);
+  legacy.draft.buildings[0].floors[0].walls[0].provenance.source_layer = "signboard_photo";
+  legacy.draft.buildings[0].floors[0].spaces[0].accessibility.verified = true;
+  const upgraded = upgradeLegacyGvpProject(legacy);
+  assert.equal(upgraded.changed, true);
+  assert.equal(
+    upgraded.project.draft.buildings[0].floors[0].walls[0].provenance.source_layer,
+    GVP_LAYOUT_REV
+  );
+  assert.equal(
+    upgraded.project.draft.buildings[0].floors[0].spaces[0].accessibility.verified,
+    true
+  );
 });
 
 console.log(`\nALL ${passed} PORTAL SECURITY, PUBLISH & ROUTING TESTS PASSED.`);

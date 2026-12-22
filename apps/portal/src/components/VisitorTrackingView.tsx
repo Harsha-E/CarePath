@@ -4,7 +4,9 @@ import {
   ArrowLeft,
   Camera,
   Compass,
+  ExternalLink,
   Footprints,
+  LocateFixed,
   MapPin,
   Maximize2,
   Minimize2,
@@ -20,7 +22,12 @@ import {
   type QrAnchor,
   type QrAnchorCollection,
 } from "../../../../contracts/ts/index.ts";
+import {
+  facilityMetersToGps,
+  gpsToFacilityMeters,
+} from "../lib/pipelines/coordinateTransform.ts";
 import { computeRoute } from "../lib/router.ts";
+import { resolvePortalQrAnchor } from "../lib/pipelines/positioningBridge.ts";
 import { CameraNavOverlay } from "./CameraNavOverlay.tsx";
 
 const HospitalViewer25D = lazy(() =>
@@ -32,6 +39,7 @@ interface Props {
   navGraph: NavigationGraph;
   qrAnchors: QrAnchorCollection;
   initialAnchorCode?: string | null;
+  isStudioPreview?: boolean;
   onExit?: () => void;
 }
 
@@ -40,20 +48,25 @@ export function VisitorTrackingView({
   navGraph,
   qrAnchors,
   initialAnchorCode,
+  isStudioPreview = false,
   onExit,
 }: Props) {
   const viewerRef = useRef<HTMLDivElement>(null);
-  const anchor: QrAnchor | undefined = useMemo(() => {
-    if (initialAnchorCode) {
-      const exact = qrAnchors.anchors.find(
-        (a) =>
-          a.short_code.toLowerCase() === initialAnchorCode.toLowerCase() ||
-          a.id.toLowerCase() === initialAnchorCode.toLowerCase()
-      );
-      if (exact) return exact;
-    }
-    return qrAnchors.anchors[0];
-  }, [qrAnchors.anchors, initialAnchorCode]);
+  // Fail-closed QR resolution when an anchor code is explicitly scanned;
+  // visitors can also switch starting QR anchors interactively without authentication.
+  const [selectedAnchorCode, setSelectedAnchorCode] = useState<string | null>(
+    () => initialAnchorCode?.trim() || qrAnchors.anchors[0]?.short_code || null
+  );
+  const qrResolution = useMemo(() => {
+    return resolvePortalQrAnchor({
+      facilityId: facility.facility_id,
+      bundleVersionId: facility.version_id,
+      qrAnchors,
+      scannedCode: selectedAnchorCode,
+      allowUnverifiedInStudio: isStudioPreview,
+    });
+  }, [facility.facility_id, facility.version_id, qrAnchors, selectedAnchorCode, isStudioPreview]);
+  const anchor: QrAnchor | undefined = qrResolution.anchor ?? undefined;
 
   const allFloors = useMemo(
     () => facility.buildings.flatMap((b) => b.floors),
@@ -74,7 +87,13 @@ export function VisitorTrackingView({
   const [stepFreeOnly, setStepFreeOnly] = useState<boolean>(
     facility.vertical_connectors.some((vc) => vc.wheelchair_accessible)
   );
-  const [allowUnverifiedPreview, setAllowUnverifiedPreview] = useState<boolean>(false);
+  const hasAnyVerifiedEdge = useMemo(
+    () => navGraph.edges.some((e) => e.verified),
+    [navGraph.edges]
+  );
+  const [allowUnverifiedPreview, setAllowUnverifiedPreview] = useState<boolean>(
+    () => isStudioPreview || !hasAnyVerifiedEdge
+  );
   const [activeFloorId, setActiveFloorId] = useState<string>(
     anchor?.floor_id ?? allFloors[0]?.id ?? "all"
   );
@@ -84,9 +103,56 @@ export function VisitorTrackingView({
   const [stepCount, setStepCount] = useState<number>(0);
   const [cameraOpen, setCameraOpen] = useState<boolean>(false);
   const [fullscreen, setFullscreen] = useState<boolean>(false);
+  const [gpsStatus, setGpsStatus] = useState<string | null>(null);
 
-  const buildingNorth = facility.buildings[0]?.true_north_offset_deg ?? 0;
-  const northVerified = facility.buildings[0]?.north_offset_verified ?? false;
+  const primaryBuilding = facility.buildings[0];
+  const buildingNorth = primaryBuilding?.true_north_offset_deg ?? 0;
+  const northVerified = primaryBuilding?.north_offset_verified ?? false;
+  const geoRef = primaryBuilding?.geo_reference ?? null;
+
+  const anchorGps = useMemo(() => {
+    if (!geoRef) return null;
+    if (anchor) {
+      return facilityMetersToGps(anchor.position.x, anchor.position.y, geoRef, buildingNorth);
+    }
+    return { lat: geoRef.origin_lat, lng: geoRef.origin_lng };
+  }, [geoRef, anchor, buildingNorth]);
+
+  const checkLiveGps = () => {
+    if (!geoRef) {
+      setGpsStatus("No GPS geo_reference configured on this building.");
+      return;
+    }
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGpsStatus("Geolocation unavailable in this browser.");
+      return;
+    }
+    setGpsStatus("Checking GPS…");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const local = gpsToFacilityMeters(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          geoRef,
+          buildingNorth
+        );
+        if (local.distanceFromOriginM <= 220) {
+          setGpsStatus(
+            `On campus (~${Math.round(local.distanceFromOriginM)} m from origin · local x=${local.x.toFixed(1)} m, y=${local.y.toFixed(1)} m ±${Math.round(pos.coords.accuracy)} m)`
+          );
+        } else {
+          const km = (local.distanceFromOriginM / 1000).toFixed(2);
+          setGpsStatus(
+            `${km} km from campus (±${Math.round(pos.coords.accuracy)} m) — use Outdoor Maps to reach entrance, then scan QR inside.`
+          );
+        }
+      },
+      (err) => {
+        setGpsStatus(`GPS unavailable (${err.message || "permission denied"}).`);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
   useEffect(() => {
     if (!goalNodeId && defaultGoal) setGoalNodeId(defaultGoal);
@@ -161,6 +227,35 @@ export function VisitorTrackingView({
   const remainingDist = route?.found
     ? Math.max(0, route.totalDistanceM - stepCount * 0.72)
     : 0;
+
+  // Fail-closed error screen when a QR code is missing, unknown, stale, mismatched, or unverified.
+  if (initialAnchorCode && !qrResolution.ok) {
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24, background: "#EDF2F7" }}>
+        <div className="card" style={{ maxWidth: 460, width: "100%", textAlign: "center", padding: 28, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ width: 52, height: 52, borderRadius: 18, background: "rgba(220,38,38,0.12)", color: "#b91c1c", display: "grid", placeItems: "center", margin: "0 auto" }}>
+            <AlertTriangle size={26} />
+          </div>
+          <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>Invalid or Unverified QR Anchor</h1>
+          <div style={{ fontSize: 13.5, color: "var(--text-subtle)" }}>
+            The scanned anchor <strong className="mono">{initialAnchorCode}</strong> could not be trusted for{" "}
+            <strong>{facility.name}</strong> ({facility.version_id}).
+          </div>
+          <div className="notice notice-danger" style={{ fontSize: 12 }}>
+            Reason: <strong className="mono">{qrResolution.estimate.reason}</strong>
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--text-subtle)" }}>
+            For your safety, CarePath will never substitute a different starting location. Please scan a current verified QR sticker posted inside the building.
+          </div>
+          {onExit && (
+            <button type="button" className="btn btn-primary btn-sm" style={{ alignSelf: "center" }} onClick={onExit}>
+              <ArrowLeft size={14} /> Return to Studio
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ minHeight: "100vh", padding: 16, position: "relative", overflowX: "hidden" }}>
@@ -251,13 +346,137 @@ export function VisitorTrackingView({
           </div>
         </header>
 
+        {/* Quick Mobile-First Destination & GPS Bar */}
+        <section
+          className="card"
+          style={{
+            padding: "12px 16px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            {qrAnchors.anchors.length > 1 && (
+              <div style={{ flex: "0 1 175px", minWidth: 150 }}>
+                <select
+                  className="select"
+                  style={{ height: 36, fontSize: 12.5 }}
+                  aria-label="Starting QR anchor"
+                  value={anchor?.short_code ?? selectedAnchorCode ?? ""}
+                  onChange={(e) => {
+                    const code = e.target.value;
+                    setSelectedAnchorCode(code);
+                    const nextAnchor = qrAnchors.anchors.find((a) => a.short_code === code);
+                    if (nextAnchor) {
+                      setActiveFloorId(nextAnchor.floor_id);
+                      setHeadingDeg(nextAnchor.facing_heading_deg);
+                    }
+                    setStepCount(0);
+                  }}
+                >
+                  {qrAnchors.anchors.map((a) => (
+                    <option key={a.id} value={a.short_code}>
+                      From: {a.short_code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div style={{ position: "relative", flex: "1 1 180px", minWidth: 160 }}>
+              <Search size={14} style={{ position: "absolute", left: 11, top: 11, color: "var(--text-subtle)" }} />
+              <input
+                className="input"
+                style={{ height: 36, paddingLeft: 32, fontSize: 13 }}
+                placeholder="Search room, cabin, lab (e.g. 604, 610, Principal)…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <div style={{ flex: "1 1 220px", minWidth: 180 }}>
+              <select
+                className="select"
+                style={{ height: 36, fontSize: 13 }}
+                aria-label="Destination room"
+                value={goalNodeId}
+                onChange={(e) => {
+                  setGoalNodeId(e.target.value);
+                  setStepCount(0);
+                }}
+              >
+                {filteredDestinations.length === 0 ? (
+                  <option value="">No matching rooms</option>
+                ) : (
+                  filteredDestinations.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.label ?? n.id}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            {route?.found && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ height: 36 }}
+                onClick={() => setCameraOpen(true)}
+              >
+                <Camera size={14} /> AR Arrow
+              </button>
+            )}
+          </div>
+
+          {anchorGps && (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                paddingTop: 6,
+                borderTop: "1px solid rgba(30,39,56,0.07)",
+                fontSize: 11.5,
+                color: "var(--text-subtle)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <MapPin size={13} color="#28B5A8" />
+                <span>
+                  GPS Anchor:{" "}
+                  <strong className="mono">
+                    {anchorGps.lat.toFixed(5)}° N, {anchorGps.lng.toFixed(5)}° E
+                  </strong>
+                </span>
+                {gpsStatus && (
+                  <span style={{ color: "#0f766e", fontWeight: 600 }}>· {gpsStatus}</span>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button type="button" className="btn btn-sm" style={{ padding: "3px 10px", fontSize: 11.5 }} onClick={checkLiveGps}>
+                  <LocateFixed size={12} /> Check My GPS
+                </button>
+                <a
+                  className="btn btn-sm"
+                  style={{ padding: "3px 10px", fontSize: 11.5, textDecoration: "none" }}
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${anchorGps.lat},${anchorGps.lng}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLink size={12} /> Outdoor Maps
+                </a>
+              </div>
+            </div>
+          )}
+        </section>
+
         {/* Main 2-column Responsive Workspace */}
-        <div className="workspace-split" style={{ minHeight: 540 }}>
+        <div className="workspace-split visitor-split">
           {/* 2.5D Live View */}
           <div
             ref={viewerRef}
-            className={`canvas-frame ${fullscreen ? "viewer-fullscreen" : ""}`}
-            style={{ minHeight: 500 }}
+            className={`canvas-frame visitor-canvas ${fullscreen ? "viewer-fullscreen" : ""}`}
           >
             <div className="canvas-toolbar">
               <div className="toolbar-group">

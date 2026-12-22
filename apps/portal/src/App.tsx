@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Compass,
-  Download,
   FileUp,
   Layers,
   LayoutDashboard,
@@ -48,6 +47,7 @@ import {
   subscribeAuthState,
 } from "./lib/firebase.ts";
 import { AuthScreen } from "./components/AuthScreen.tsx";
+import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { FloorEditor2D } from "./components/FloorEditor2D.tsx";
 import { QrCard } from "./components/QrCard.tsx";
 import { VisitorTrackingView } from "./components/VisitorTrackingView.tsx";
@@ -63,6 +63,7 @@ import {
 } from "./lib/jobStateMachine.ts";
 import { computeRoute } from "./lib/router.ts";
 import {
+  createDemoHospitalProject,
   createEmptyProject,
   getPublishBlockers,
   loadStoredProjects,
@@ -289,16 +290,29 @@ export function App() {
     }
     const nodes = activeProject.nav_graph_draft.nodes;
     if (nodes.length > 0) {
+      const hasAccessibleElevator = activeProject.draft.vertical_connectors.some(
+        (vc) => vc.wheelchair_accessible
+      );
       if (!startNodeId || !nodes.some((n) => n.id === startNodeId)) {
-        const ent = nodes.find((n) => n.kind === "entrance") ?? nodes[0];
+        const ent =
+          nodes.find((n) => n.id === "nd_sp_6_ent") ??
+          nodes.find((n) => n.kind === "entrance") ??
+          nodes[0];
         setStartNodeId(ent.id);
       }
       if (!goalNodeId || !nodes.some((n) => n.id === goalNodeId)) {
-        const target =
+        const multiFloorTarget =
+          nodes.find((n) => n.id === "nd_sp_716") ??
+          nodes.find((n) => n.floor_id !== nodes[0]?.floor_id && n.kind === "room_centroid") ??
           nodes.find((n) => n.kind === "room_centroid") ??
           nodes.find((n) => n.kind === "poi") ??
           nodes[nodes.length - 1];
-        setGoalNodeId(target.id);
+        setGoalNodeId(multiFloorTarget.id);
+        // On buildings without an elevator (e.g., GVP), default to stair draft preview (still labeled unverified).
+        if (!hasAccessibleElevator) {
+          setStepFreeOnly(false);
+          setAllowUnverifiedPreview(true);
+        }
       }
     }
   }, [activeProject, startNodeId, goalNodeId, uploadTargetFloor]);
@@ -1063,40 +1077,114 @@ export function App() {
     }
   };
 
-  const handleDownloadSnapshot = () => {
-    const snap = activeProject?.published[0];
-    if (!snap) return;
-    const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${snap.facility.facility_id}-${snap.version_id}.bundle.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   if (visitorTarget) {
-    const matched =
-      projects.find((p) => p.id === visitorTarget.facilityId) ??
-      projects.find((p) => p.published.length > 0) ??
-      projects[0] ??
-      createEmptyProject(user?.tenant_id ?? "public_visitor", "City General Hospital", "Visitor Demo", "Visitor");
-    const latestSnap = matched.published[matched.published.length - 1];
+    const exitVisitor = () => {
+      setVisitorTarget(null);
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.search = "";
+        window.history.replaceState({}, "", url.toString());
+      }
+    };
+
+    // Resolve requested facility from:
+    // 1) signed-in tenant state, 2) local browser storage, or 3) built-in GVP / CityGen campus bundles
+    // so mobile QR scans on unauthenticated visitor phones load the real 3-floor building instead of failing or showing an empty slab.
+    const requestedFac = visitorTarget.facilityId.trim();
+    const anchorUpper = (visitorTarget.anchorCode ?? "").trim().toUpperCase();
+    const findInLocalStorage = (facId: string): HospitalProject | null => {
+      if (!facId || typeof window === "undefined") return null;
+      try {
+        const raw = localStorage.getItem("carepath_portal_projects_v1");
+        const all = raw ? (JSON.parse(raw) as HospitalProject[]) : [];
+        const hit = all.find((p) => p.id === facId);
+        return hit ? upgradeLegacyGvpProject(hit).project : null;
+      } catch {
+        return null;
+      }
+    };
+
+    let matched: HospitalProject | null =
+      (requestedFac ? projects.find((p) => p.id === requestedFac) ?? findInLocalStorage(requestedFac) : null) ??
+      null;
+    let isPublicCampusBundle = false;
+
+    if (!matched) {
+      if (
+        requestedFac === "fac_bsr_block" ||
+        requestedFac === "proj_bsr_block" ||
+        (!requestedFac && (anchorUpper.startsWith("GVP-") || !anchorUpper))
+      ) {
+        matched = upgradeLegacyGvpProject(
+          createCollegeBuildingProject("public_visitor", "Visitor")
+        ).project;
+        isPublicCampusBundle = true;
+      } else if (
+        requestedFac === "fac_citygen_01" ||
+        (!requestedFac && anchorUpper.startsWith("MB-"))
+      ) {
+        matched = createDemoHospitalProject("public_visitor", "Visitor");
+        isPublicCampusBundle = true;
+      }
+    }
+
+    const latestSnap = matched ? matched.published[matched.published.length - 1] ?? null : null;
+    const canPreviewDraft =
+      Boolean(user && matched && user.tenant_id === matched.tenant_id) || isPublicCampusBundle;
+
+    if (!matched || (!latestSnap && !canPreviewDraft)) {
+      return (
+        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24, background: "#EDF2F7" }}>
+          <div className="card" style={{ maxWidth: 460, width: "100%", textAlign: "center", padding: 28, display: "flex", flexDirection: "column", gap: 12 }}>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>
+              {!matched ? "Facility Not Found" : "Facility Not Published"}
+            </h1>
+            <div style={{ fontSize: 13.5, color: "var(--text-subtle)" }}>
+              {!matched
+                ? `No approved facility matches ID '${visitorTarget.facilityId}'. CarePath will never substitute another building.`
+                : `'${matched.name}' does not have an approved published bundle yet. Internal drafts are strictly hidden from public visitors.`}
+            </div>
+            {user && (
+              <button type="button" className="btn btn-primary btn-sm" style={{ alignSelf: "center" }} onClick={exitVisitor}>
+                Return to Studio
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const usingDraftPreview = !latestSnap && canPreviewDraft;
     return (
-      <VisitorTrackingView
-        facility={latestSnap ? latestSnap.facility : matched.draft}
-        navGraph={latestSnap ? latestSnap.nav_graph : matched.nav_graph_draft}
-        qrAnchors={latestSnap ? latestSnap.qr_anchors : matched.qr_anchors_draft}
-        initialAnchorCode={visitorTarget.anchorCode}
-        onExit={() => {
-          setVisitorTarget(null);
-          if (typeof window !== "undefined") {
-            const url = new URL(window.location.href);
-            url.search = "";
-            window.history.replaceState({}, "", url.toString());
-          }
-        }}
-      />
+      <>
+        {usingDraftPreview && (
+          <div
+            style={{
+              background: "#b45309",
+              color: "#fff",
+              textAlign: "center",
+              padding: "6px 12px",
+              fontSize: 12,
+              fontWeight: 700,
+              letterSpacing: "0.02em",
+            }}
+          >
+            {isPublicCampusBundle
+              ? "CAMPUS DIGITAL TWIN PREVIEW — Physical Door & Scale Sign-Off Pending"
+              : "INTERNAL DRAFT — NOT PUBLISHED (Authenticated Studio Preview Only)"}
+          </div>
+        )}
+        <ErrorBoundary fallbackTitle="Visitor Map Unavailable" fallbackMessage="The 2.5D visitor map failed to render on this device.">
+          <VisitorTrackingView
+            facility={latestSnap ? latestSnap.facility : matched.draft}
+            navGraph={latestSnap ? latestSnap.nav_graph : matched.nav_graph_draft}
+            qrAnchors={latestSnap ? latestSnap.qr_anchors : matched.qr_anchors_draft}
+            initialAnchorCode={visitorTarget.anchorCode}
+            isStudioPreview={usingDraftPreview}
+            onExit={user ? exitVisitor : undefined}
+          />
+        </ErrorBoundary>
+      </>
     );
   }
 
@@ -1109,7 +1197,21 @@ export function App() {
   }
 
   if (!user) {
-    return <AuthScreen onAuthenticate={handleLogin} />;
+    return (
+      <AuthScreen
+        onAuthenticate={handleLogin}
+        onOpenVisitor={() => {
+          setVisitorTarget({ facilityId: "fac_bsr_block", anchorCode: "GVP-G-ENT" });
+          if (typeof window !== "undefined") {
+            const url = new URL(window.location.href);
+            url.searchParams.set("visit", "1");
+            url.searchParams.set("fac", "fac_bsr_block");
+            url.searchParams.set("anchor", "GVP-G-ENT");
+            window.history.pushState({}, "", url.toString());
+          }
+        }}
+      />
+    );
   }
 
   const editorFloor =
@@ -1822,6 +1924,7 @@ export function App() {
                   </span>
                 </div>
                 <div className="canvas-stage">
+                <ErrorBoundary fallbackTitle="2.5D Viewer Crashed" fallbackMessage="WebGL encountered an error or ran out of GPU memory. Switch to 2D Editor & QA or click Retry.">
                 <Suspense
                   fallback={
                     <div style={{ width: "100%", height: "100%", display: "grid", placeItems: "center", color: "var(--text-subtle)" }}>
@@ -1849,6 +1952,7 @@ export function App() {
                     onSceneReport={setSceneReport}
                   />
                 </Suspense>
+                </ErrorBoundary>
                 </div>
               </div>
 
@@ -2361,11 +2465,6 @@ export function App() {
                   <button className="btn btn-primary" disabled={publishBlockers.length > 0} onClick={() => void handlePublish()}>
                     <Rocket size={15} /> Publish Immutable Bundle
                   </button>
-                  {activeProject.published.length > 0 && (
-                    <button className="btn" onClick={handleDownloadSnapshot}>
-                      <Download size={15} /> Download Latest JSON
-                    </button>
-                  )}
                 </div>
 
                 {publishMessage && <div className="notice notice-info" style={{ marginTop: 12 }}>{publishMessage}</div>}

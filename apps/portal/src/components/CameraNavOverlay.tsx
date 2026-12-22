@@ -7,10 +7,26 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Camera, CameraOff, ChevronLeft, ChevronRight, Compass, X } from "lucide-react";
+import {
+  ArrowUp,
+  Camera,
+  CameraOff,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Footprints,
+  ScanLine,
+  X,
+} from "lucide-react";
 import { trueHeadingToFacility } from "../../../../contracts/ts/index.ts";
 import type { ComputedRoute } from "../lib/router.ts";
 import { buildCameraGuidanceStep } from "../lib/pipelines/cameraGuidance.ts";
+import { PdrStepDetector } from "../lib/pipelines/pdrTracker.ts";
+import {
+  analyzeVideoElementFrame,
+  type SceneAnalysisResult,
+} from "../lib/pipelines/cameraSceneAnalyzer.ts";
+import { fuseNavigationDistance } from "../lib/pipelines/depthEstimator.ts";
 
 interface Props {
   route: ComputedRoute;
@@ -26,13 +42,80 @@ export function CameraNavOverlay({
   onClose,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdrRef = useRef<PdrStepDetector>(new PdrStepDetector({ strideM: 0.72 }));
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStatus, setCameraStatus] = useState("Tap Start Camera for live rear-view overlay");
   const [compassActive, setCompassActive] = useState(false);
+  const [pdrActive, setPdrActive] = useState(false);
+  const [pdrSteps, setPdrSteps] = useState(0);
+  const [pdrDistM, setPdrDistM] = useState(0);
+  const [scanEnabled, setScanEnabled] = useState(true);
+  const [sceneAnalysis, setSceneAnalysis] = useState<SceneAnalysisResult | null>(null);
   const [deviceHeadingDeg, setDeviceHeadingDeg] = useState(0);
   const [stepIndex, setStepIndex] = useState(0);
 
   const guidance = buildCameraGuidanceStep(route, stepIndex, deviceHeadingDeg);
+  const fusedDist = guidance
+    ? fuseNavigationDistance({
+        blueprintRemainingM: guidance.distanceM,
+        pdrWalkedSinceStepM: pdrDistM,
+        doorSpanRatio: sceneAnalysis?.estimatedDoorSpanRatio ?? null,
+      })
+    : null;
+
+  // Real DeviceMotionEvent accelerometer auto-step detection (PDR)
+  useEffect(() => {
+    if (!pdrActive) return;
+    const onMotion = (ev: DeviceMotionEvent) => {
+      const acc = ev.accelerationIncludingGravity ?? ev.acceleration;
+      if (!acc) return;
+      const detected = pdrRef.current.processSample(
+        acc.x ?? 0,
+        acc.y ?? 0,
+        acc.z ?? 0,
+        ev.timeStamp || Date.now()
+      );
+      if (detected) {
+        const st = pdrRef.current.getState(true);
+        setPdrSteps(st.steps);
+        setPdrDistM(st.distanceM);
+      }
+    };
+    window.addEventListener("devicemotion", onMotion);
+    return () => window.removeEventListener("devicemotion", onMotion);
+  }, [pdrActive]);
+
+  // Auto-advance ONLY on flat same-floor segments. Floor transitions ALWAYS require explicit confirmation or QR scan!
+  useEffect(() => {
+    if (!guidance || guidance.isFloorChange) return;
+    if (pdrDistM < Math.max(1.8, guidance.distanceM)) return;
+    if (stepIndex < guidance.totalSteps - 1) {
+      pdrRef.current.reset();
+      setPdrSteps(0);
+      setPdrDistM(0);
+      setStepIndex((i) => i + 1);
+    }
+  }, [pdrDistM, guidance, stepIndex]);
+
+  // Lightweight on-device optical doorway & lower-path clearance scan (~4 Hz)
+  useEffect(() => {
+    if (!cameraActive || !scanEnabled) {
+      setSceneAnalysis(null);
+      return;
+    }
+    if (!scratchCanvasRef.current) {
+      scratchCanvasRef.current = document.createElement("canvas");
+    }
+    const timer = window.setInterval(() => {
+      const video = videoRef.current;
+      const canvas = scratchCanvasRef.current;
+      if (!video || !canvas) return;
+      const res = analyzeVideoElementFrame(video, canvas);
+      if (res) setSceneAnalysis(res);
+    }, 260);
+    return () => window.clearInterval(timer);
+  }, [cameraActive, scanEnabled]);
 
   useEffect(() => {
     return () => {
@@ -235,12 +318,14 @@ export function CameraNavOverlay({
           {guidance.turnLabel}
         </div>
         <div style={{ fontSize: 15, opacity: 0.9, marginTop: 4 }}>
-          {guidance.distanceM.toFixed(1)} m to next point · {guidance.remainingTotalM.toFixed(1)} m total remaining
+          <strong>{(fusedDist?.remainingM ?? guidance.distanceM).toFixed(1)} m</strong> to next point
+          {" · "}{fusedDist?.source ?? "BLUEPRINT"}
+          {fusedDist?.opticalDoorRangeM ? ` · optical ~${fusedDist.opticalDoorRangeM} m` : ""}
         </div>
         <div
           style={{
             marginTop: 10,
-            maxWidth: 420,
+            maxWidth: 440,
             padding: "8px 14px",
             borderRadius: 14,
             background: "rgba(15,23,42,0.62)",
@@ -249,6 +334,42 @@ export function CameraNavOverlay({
         >
           {guidance.instruction}
         </div>
+        {sceneAnalysis && (
+          <div
+            style={{
+              marginTop: 8,
+              maxWidth: 440,
+              padding: "6px 12px",
+              borderRadius: 9999,
+              fontSize: 11.5,
+              fontWeight: 600,
+              background:
+                sceneAnalysis.status === "OBSTACLE_CAUTION"
+                  ? "rgba(220,38,38,0.38)"
+                  : sceneAnalysis.status === "DOOR_CANDIDATE"
+                    ? "rgba(40,181,168,0.36)"
+                    : "rgba(15,23,42,0.58)",
+              border: "1px solid rgba(255,255,255,0.22)",
+            }}
+          >
+            EXPERIMENTAL HINT · {sceneAnalysis.status.replace(/_/g, " ")} ({Math.round(sceneAnalysis.confidence * 100)}%) · {sceneAnalysis.message}
+          </div>
+        )}
+        {guidance.isFloorChange && (
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ marginTop: 12, borderRadius: 9999 }}
+            onClick={() => {
+              pdrRef.current.reset();
+              setPdrSteps(0);
+              setPdrDistM(0);
+              setStepIndex((i) => Math.min(guidance.totalSteps - 1, i + 1));
+            }}
+          >
+            Confirm: I reached the next floor ({guidance.floorChangeDirection?.toUpperCase()})
+          </button>
+        )}
       </div>
 
       {/* Bottom Controls */}
@@ -279,6 +400,48 @@ export function CameraNavOverlay({
             onClick={() => void enableCompass()}
           >
             <Compass size={14} /> {compassActive ? "Compass Live" : "Enable Compass"}
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${pdrActive ? "btn-primary" : ""}`}
+            onClick={async () => {
+              if (!pdrActive) {
+                const dme = window.DeviceMotionEvent as unknown as {
+                  requestPermission?: () => Promise<"granted" | "denied">;
+                };
+                if (typeof dme?.requestPermission === "function") {
+                  const res = await dme.requestPermission().catch(() => "denied");
+                  if (res !== "granted") {
+                    setCameraStatus("Motion permission denied — tap +1 Step to simulate.");
+                    return;
+                  }
+                }
+              }
+              setPdrActive((v) => !v);
+            }}
+          >
+            <Footprints size={14} /> {pdrActive ? `PDR Live (${pdrSteps})` : "Auto PDR"}
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${scanEnabled ? "btn-primary" : ""}`}
+            onClick={() => setScanEnabled((v) => !v)}
+            title="On-device doorway & clearance optical heuristic scan (not certified safety)"
+          >
+            <ScanLine size={14} /> Scene Scan
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              pdrRef.current.manualStep();
+              const st = pdrRef.current.getState(pdrActive);
+              setPdrSteps(st.steps);
+              setPdrDistM(st.distanceM);
+            }}
+            title="Simulate 1 walking step (0.72 m)"
+          >
+            +1 Step ({pdrDistM.toFixed(1)}m)
           </button>
           <span style={{ fontSize: 11.5, opacity: 0.8 }}>{cameraStatus}</span>
         </div>

@@ -69,13 +69,32 @@ function emptyRoute(options: RouteOptions): ComputedRoute {
   };
 }
 
+interface CachedGraphIndex {
+  nodesById: Map<string, NavNode>;
+  adjByKey: Map<string, Map<string, AdjEntry[]>>;
+}
+
+const GRAPH_CACHE = new WeakMap<NavigationGraph, CachedGraphIndex>();
+
+function getGraphIndex(graph: NavigationGraph): CachedGraphIndex {
+  let cached = GRAPH_CACHE.get(graph);
+  if (!cached) {
+    cached = {
+      nodesById: new Map(graph.nodes.map((n) => [n.id, n])),
+      adjByKey: new Map(),
+    };
+    GRAPH_CACHE.set(graph, cached);
+  }
+  return cached;
+}
+
 export function computeRoute(
   graph: NavigationGraph,
   startNodeId: string,
   goalNodeId: string,
   options: RouteOptions
 ): ComputedRoute {
-  const nodesById = new Map(graph.nodes.map((n) => [n.id, n]));
+  const { nodesById, adjByKey } = getGraphIndex(graph);
   const start = nodesById.get(startNodeId);
   const goal = nodesById.get(goalNodeId);
   if (!start || !goal) return emptyRoute(options);
@@ -83,31 +102,37 @@ export function computeRoute(
   const allowUnverified = Boolean(options.allowUnverified);
   const requireWheelchair = Boolean(options.wheelchairOnly ?? options.stepFreeOnly);
   const requireStretcher = Boolean(options.stretcherOnly);
+  const avoidStaffOnly = options.avoidStaffOnly !== false;
+  const cacheKey = `${allowUnverified ? 1 : 0}${avoidStaffOnly ? 1 : 0}${options.stepFreeOnly ? 1 : 0}${requireWheelchair ? 1 : 0}${requireStretcher ? 1 : 0}`;
 
-  const adj = new Map<string, AdjEntry[]>();
-  for (const n of graph.nodes) adj.set(n.id, []);
+  let adj = adjByKey.get(cacheKey);
+  if (!adj) {
+    adj = new Map<string, AdjEntry[]>();
+    for (const n of graph.nodes) adj.set(n.id, []);
 
-  for (const e of graph.edges) {
-    if (e.from_node_id === e.to_node_id) continue;
-    if (!Number.isFinite(e.distance_m) || e.distance_m <= 0) continue;
-    const fromNode = nodesById.get(e.from_node_id);
-    const toNode = nodesById.get(e.to_node_id);
-    if (!fromNode || !toNode) continue;
+    for (const e of graph.edges) {
+      if (e.from_node_id === e.to_node_id) continue;
+      if (!Number.isFinite(e.distance_m) || e.distance_m <= 0) continue;
+      const fromNode = nodesById.get(e.from_node_id);
+      const toNode = nodesById.get(e.to_node_id);
+      if (!fromNode || !toNode) continue;
 
-    // Cross-floor walk edges are structurally invalid and never routable.
-    if (fromNode.floor_id !== toNode.floor_id && (e.mode === "walk" || !e.vertical_connector_id)) {
-      continue;
+      // Cross-floor walk edges are structurally invalid and never routable.
+      if (fromNode.floor_id !== toNode.floor_id && (e.mode === "walk" || !e.vertical_connector_id)) {
+        continue;
+      }
+      if (!allowUnverified && (!e.verified || !e.accessibility.verified)) continue;
+      if (avoidStaffOnly && e.accessibility.staff_only) continue;
+      if (options.stepFreeOnly && (!e.accessibility.step_free || e.mode === "stairs")) continue;
+      if (requireWheelchair && (!e.accessibility.wheelchair_accessible || e.mode === "stairs")) continue;
+      if (requireStretcher && (!e.accessibility.stretcher_accessible || e.mode === "stairs")) continue;
+
+      adj.get(e.from_node_id)?.push({ toId: e.to_node_id, edge: e, reversed: false });
+      if (e.bidirectional) {
+        adj.get(e.to_node_id)?.push({ toId: e.from_node_id, edge: e, reversed: true });
+      }
     }
-    if (!allowUnverified && (!e.verified || !e.accessibility.verified)) continue;
-    if (options.avoidStaffOnly !== false && e.accessibility.staff_only) continue;
-    if (options.stepFreeOnly && (!e.accessibility.step_free || e.mode === "stairs")) continue;
-    if (requireWheelchair && (!e.accessibility.wheelchair_accessible || e.mode === "stairs")) continue;
-    if (requireStretcher && (!e.accessibility.stretcher_accessible || e.mode === "stairs")) continue;
-
-    adj.get(e.from_node_id)?.push({ toId: e.to_node_id, edge: e, reversed: false });
-    if (e.bidirectional) {
-      adj.get(e.to_node_id)?.push({ toId: e.from_node_id, edge: e, reversed: true });
-    }
+    adjByKey.set(cacheKey, adj);
   }
 
   const open = new Set<string>([startNodeId]);

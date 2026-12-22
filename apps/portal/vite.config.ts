@@ -10,5 +10,13 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "vendor-three": ["three"],
+          "vendor-firebase": ["firebase/app", "firebase/auth", "firebase/firestore"],
+        },
+      },
+    },
   },
 });

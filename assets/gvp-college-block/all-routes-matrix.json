@@ -1,0 +1,23 @@
+{
+  "facility": "Prof B. Sarwasware Rao Block",
+  "generated_at": "2026-12-22T18:27:23.919Z",
+  "navigable_room_nodes": 93,
+  "total_ordered_pairs": 8556,
+  "reachable_pairs": 8556,
+  "unreachable_pairs": 0,
+  "connectivity_pct": 100,
+  "min_distance_m": 10.4,
+  "avg_distance_m": 60.5,
+  "max_distance_m": 111,
+  "longest_route": {
+    "from": "Boys Toilet Block",
+    "fromFloor": "2",
+    "to": "619(B) — 619(B) Lab CE-Transportation Engg",
+    "toFloor": "G",
+    "distanceM": 111
+  },
+  "astar_verified_longest_m": 111,
+  "status": "PREVIEW_DRAFT_UNVERIFIED_ON_SITE",
+  "note": "All routes use real corridors & 3 staircases (0 invented elevators). Physically verify doorways before publishing.",
+  "sample_unreachable": []
+}

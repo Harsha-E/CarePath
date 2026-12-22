@@ -5,6 +5,10 @@
  * and metric scale calibration from a physical measurement without fabricating dimensions.
  */
 
+import {
+  createCollegeBuildingProject,
+  GVP_LAYOUT_REV,
+} from "../collegeBuilding.ts";
 import type { HospitalProject } from "../types.ts";
 
 export interface NorthCalibrationRecord {
@@ -22,16 +26,17 @@ export interface NorthCalibrationRecord {
  */
 export const GVP_NORTH_CALIBRATION: NorthCalibrationRecord = {
   trueNorthOffsetDeg: 20.5,
-  verified: true,
+  verified: false,
   sourceRef: "floor-1-700-series-with-north.jpg",
-  note: "Compass arrow points 20.5° W of plan-up (+Y). Flip +180° if site check shows N points downward.",
+  note: "Compass arrow points 20.5° W of plan-up (+Y). UNVERIFIED on site — flip +180° if compass polarity differs.",
 };
 
 /**
- * Calibrated from user-marked Floor G measurements (floor-g-600-series-measurements.jpg):
+ * Derived from user-marked Floor G measurements (floor-g-600-series-measurements.jpg):
  *   - South corridor full length: 4626 cm = 46.26 m / 44.0 units -> scale_x = 1.0514 m/unit
  *   - Vertical corridor span:     1375 cm = 13.75 m / 13.0 units -> scale_y = 1.0577 m/unit
  *   - Upper corridor width check: 280 cm = 2.80 m
+ * Status: UNVERIFIED estimate until spot-checked with tape measure on Floors G, 1, and 2.
  */
 export const GVP_SCALE_CALIBRATION = {
   scaleX: 1.0514,
@@ -41,6 +46,16 @@ export const GVP_SCALE_CALIBRATION = {
   upperCorridorWidthM: 2.8,
   sourceRef: "floor-g-600-series-measurements.jpg",
 };
+
+/**
+ * Prof. B. Sarveswara Rao Block — Gayatri Vidya Parishad College for Degree & PG Courses (A),
+ * Engineering & Technology Campus, Rushikonda, Visakhapatnam – 530045 (Plus Code Q9GG+X38).
+ */
+export const GVP_GEO_REFERENCE = {
+  origin_lat: 17.777413,
+  origin_lng: 83.375203,
+  magnetic_declination_deg: -0.8,
+} as const;
 
 export function normalizeDeg(deg: number): number {
   return ((deg % 360) + 360) % 360;
@@ -164,9 +179,111 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
   project: HospitalProject;
   changed: boolean;
 } {
-  if (project.id !== "fac_bsr_block") return { project, changed: false };
+  if (project.id !== "fac_bsr_block" && project.id !== "proj_bsr_block") {
+    return { project, changed: false };
+  }
   const bld = project.draft.buildings[0];
   if (!bld) return { project, changed: false };
+
+  // Detect any pre-v3 GVP layout (old star-spoke 47.7m 601->602 routing, L-wall slicing 723..728/822..829, or simplified floor)
+  // and upgrade to the full 3-floor orthogonal corridor digital twin while preserving any verified flags.
+  const hasLatestLayout =
+    bld.floors.length === 3 &&
+    bld.floors.every((f) =>
+      f.walls.some((w) => w.is_exterior && w.provenance?.source_layer === GVP_LAYOUT_REV)
+    );
+
+  if (!hasLatestLayout) {
+    const fresh = createCollegeBuildingProject(project.tenant_id, "Migration");
+    const oldSpaces = new Map(
+      bld.floors.flatMap((f) => f.spaces).map((s) => [s.id, s])
+    );
+    const oldOpenings = new Map(
+      bld.floors.flatMap((f) => f.openings).map((o) => [o.id, o])
+    );
+    const oldVcs = new Map(project.draft.vertical_connectors.map((v) => [v.id, v]));
+    const oldAnchors = new Map(project.qr_anchors_draft.anchors.map((a) => [a.id, a]));
+    const allOldEdgesVerified =
+      project.nav_graph_draft.edges.length > 0 &&
+      project.nav_graph_draft.edges.every((e) => e.verified);
+
+    const mergedFloors = fresh.draft.buildings[0]!.floors.map((flr) => ({
+      ...flr,
+      spaces: flr.spaces.map((sp) => {
+        const prev = oldSpaces.get(sp.id);
+        if (!prev) return sp;
+        return {
+          ...sp,
+          accessibility: prev.accessibility.verified ? prev.accessibility : sp.accessibility,
+          provenance: prev.provenance.status === "verified" ? { ...sp.provenance, status: "verified" as const } : sp.provenance,
+        };
+      }),
+      openings: flr.openings.map((op) => {
+        const prev = oldOpenings.get(op.id);
+        if (!prev) return op;
+        return {
+          ...op,
+          accessibility: prev.accessibility.verified ? prev.accessibility : op.accessibility,
+          provenance: prev.provenance.status === "verified" ? { ...op.provenance, status: "verified" as const } : op.provenance,
+        };
+      }),
+    }));
+
+    const mergedVcs = fresh.draft.vertical_connectors.map((vc) => {
+      const prev = oldVcs.get(vc.id);
+      return prev?.verified ? { ...vc, verified: true } : vc;
+    });
+
+    const mergedNodes = fresh.nav_graph_draft.nodes.map((n) =>
+      allOldEdgesVerified ? { ...n, verified: true } : n
+    );
+    const mergedEdges = fresh.nav_graph_draft.edges.map((e) =>
+      allOldEdgesVerified
+        ? { ...e, verified: true, accessibility: { ...e.accessibility, verified: true } }
+        : e
+    );
+    const mergedAnchors = fresh.qr_anchors_draft.anchors.map((a) => {
+      const prev = oldAnchors.get(a.id);
+      return prev?.verified
+        ? { ...a, verified: true, last_verified_at: prev.last_verified_at }
+        : a;
+    });
+
+    return {
+      changed: true,
+      project: {
+        ...fresh,
+        id: "fac_bsr_block",
+        tenant_id: project.tenant_id,
+        created_at: project.created_at,
+        jobs: project.jobs,
+        published: project.published,
+        history: project.history,
+        draft: {
+          ...fresh.draft,
+          facility_id: "fac_bsr_block",
+          tenant_id: project.tenant_id,
+          buildings: [
+            {
+              ...fresh.draft.buildings[0]!,
+              north_offset_verified: false,
+              floors: mergedFloors,
+            },
+          ],
+          vertical_connectors: mergedVcs,
+        },
+        nav_graph_draft: {
+          ...fresh.nav_graph_draft,
+          nodes: mergedNodes,
+          edges: mergedEdges,
+        },
+        qr_anchors_draft: {
+          ...fresh.qr_anchors_draft,
+          anchors: mergedAnchors,
+        },
+      },
+    };
+  }
 
   const LABEL_MAP: Record<string, string> = {
     flr_bsr_06: "G",
@@ -179,47 +296,40 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
   const nextFloors = bld.floors.map((f) => {
     const target = LABEL_MAP[f.id];
     const needsLabel = Boolean(target && f.floor_label !== target);
-    const needsScale = !f.transform.calibration_verified || f.transform.calibration_method === "uncalibrated";
-    if (!needsLabel && !needsScale) return f;
+    const unattestedScale = f.transform.calibration_verified && !(project as { verification_records?: unknown[] }).verification_records?.length;
+    if (!needsLabel && !unattestedScale) return f;
     changed = true;
     return {
       ...f,
       floor_label: target ?? f.floor_label,
-      transform: needsScale
-        ? {
-            ...f.transform,
-            source_units: "m" as const,
-            scale_x: GVP_SCALE_CALIBRATION.scaleX,
-            scale_y: GVP_SCALE_CALIBRATION.scaleY,
-            calibration_method: "two_point_manual" as const,
-            calibration_verified: true,
-          }
+      transform: unattestedScale
+        ? { ...f.transform, calibration_verified: false }
         : f.transform,
     };
   });
 
-  const needsNorth = !bld.north_offset_verified || bld.true_north_offset_deg === 0;
-  if (needsNorth) changed = true;
+  // Honest migration: NEVER silently auto-verify north polarity or floor scales!
+  const unattestedNorth =
+    bld.north_offset_verified &&
+    !(project as { verification_records?: unknown[] }).verification_records?.length;
+  const needsNorth = bld.true_north_offset_deg === 0 || unattestedNorth;
+  const needsGeo =
+    bld.geo_reference == null ||
+    Math.abs(bld.geo_reference.origin_lat - GVP_GEO_REFERENCE.origin_lat) > 1e-4 ||
+    Math.abs(bld.geo_reference.origin_lng - GVP_GEO_REFERENCE.origin_lng) > 1e-4;
+  if (needsNorth || needsGeo) changed = true;
 
-  const nextIssues = project.draft.verification_issues
-    .filter((i) => {
-      if (i.code === "MISSING_NORTH_OFFSET" || i.code === "UNCALIBRATED_SCALE") {
-        changed = true;
-        return false;
-      }
-      return true;
-    })
-    .map((i) => {
-      const updatedMsg = i.message
-        .replace(/Floor 6 \(Ground\)/g, "Floor G")
-        .replace(/Floor 7 \(First\)/g, "Floor 1")
-        .replace(/Floor 8 \(Second\)/g, "Floor 2");
-      if (updatedMsg !== i.message) {
-        changed = true;
-        return { ...i, message: updatedMsg };
-      }
-      return i;
-    });
+  const nextIssues = project.draft.verification_issues.map((i) => {
+    const updatedMsg = i.message
+      .replace(/Floor 6 \(Ground\)/g, "Floor G")
+      .replace(/Floor 7 \(First\)/g, "Floor 1")
+      .replace(/Floor 8 \(Second\)/g, "Floor 2");
+    if (updatedMsg !== i.message) {
+      changed = true;
+      return { ...i, message: updatedMsg };
+    }
+    return i;
+  });
 
   // Ensure QR anchors exist and match exact nav_node (x, y, z_m) coordinates.
   const nodeById = new Map(project.nav_graph_draft.nodes.map((n) => [n.id, n]));
@@ -283,7 +393,8 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
             true_north_offset_deg: needsNorth
               ? GVP_NORTH_CALIBRATION.trueNorthOffsetDeg
               : bld.true_north_offset_deg,
-            north_offset_verified: true,
+            north_offset_verified: false,
+            geo_reference: needsGeo ? { ...GVP_GEO_REFERENCE } : bld.geo_reference,
           },
           ...project.draft.buildings.slice(1),
         ],

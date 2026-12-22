@@ -141,7 +141,7 @@ const CALIBRATED_TRANSFORM = {
   translate_x: 0,
   translate_y: 0,
   calibration_method: "two_point_manual" as const,
-  calibration_verified: true,
+  calibration_verified: false,
 };
 
 function makeProv(sourceRef: string, confidence = 0.82): Provenance {
@@ -280,6 +280,17 @@ function buildOrthogonalCorridorFloor(params: {
     return id;
   };
 
+  // Seed canonical entrance/spine node FIRST so its exact coordinate keeps its stable canonical ID (`nd_flr_bsr_06_spine`).
+  if (entranceNode) {
+    getOrCreateCorridorWp(
+      entranceNode.x,
+      entranceNode.y,
+      entranceNode.id,
+      entranceNode.label,
+      "junction"
+    );
+  }
+
   // Seed all segment endpoints & pairwise corridor intersections so the hallway grid is 100% connected.
   for (const seg of corridorSegments) {
     getOrCreateCorridorWp(seg.x1, seg.y1);
@@ -303,21 +314,12 @@ function buildOrthogonalCorridorFloor(params: {
     }
   }
 
-  // Optional canonical spine / entrance anchor node (preserves GVP-G-ENT nav_node_id compatibility!)
   if (entranceNode) {
-    // Project onto nearest corridor segment and link cleanly
     const nearest = projectOntoCorridor(entranceNode.x, entranceNode.y, corridorSegments);
-    const entId = getOrCreateCorridorWp(
-      entranceNode.x,
-      entranceNode.y,
-      entranceNode.id,
-      entranceNode.label,
-      "junction"
-    );
     const projId = getOrCreateCorridorWp(nearest.x, nearest.y);
-    if (entId !== projId) {
+    if (entranceNode.id !== projId) {
       const d = Math.max(0.2, Number(Math.hypot(nearest.x - entranceNode.x, nearest.y - entranceNode.y).toFixed(2)));
-      edges.push(mkWalkEdge(`ed_${entId}_join`, entId, projId, d, 2.0, `Join ${nearest.segLabel}`));
+      edges.push(mkWalkEdge(`ed_${entranceNode.id}_join`, entranceNode.id, projId, d, 2.0, `Join ${nearest.segLabel}`));
     }
   }
 
@@ -550,8 +552,8 @@ function mkWalkEdge(
     clear_width_m: clearWidthM,
     heading_deg: null,
     accessibility: {
-      wheelchair_accessible: false,
-      stretcher_accessible: false,
+      wheelchair_accessible: clearWidthM >= 0.9,
+      stretcher_accessible: clearWidthM >= 1.2,
       step_free: true,
       staff_only: false,
       verified: false,
@@ -588,19 +590,19 @@ export function createCollegeBuildingProject(
     { id: "sp_6_st_w", code: null, name: "West Courtyard Staircase (UP)", type: "stairwell", dept: null, rect: [15, 9, 19, 14.5], door: [17, 9] },
     { id: "sp_6_st_e", code: null, name: "East Courtyard Staircase (UP)", type: "stairwell", dept: null, rect: [38, 9, 42, 14.5], door: [40, 9] },
     { id: "sp_6_st_nw", code: null, name: "NW Staircase (UP)", type: "stairwell", dept: null, rect: [0, 33, 5, 38], door: [5, 33.5] },
-    // Mid-north row (flush to y = 28 outer shell, leaving x = 12..14.5 open NW passage)
-    { id: "sp_617", code: "617", name: "617 Store Room", type: "service", dept: "dept_admin", rect: [14.5, 19, 19, 28], door: [16.5, 19] },
-    { id: "sp_616", code: "616", name: "616 CE-Surveying Laboratory", type: "room", dept: "dept_ce", rect: [19, 19, 26, 28], door: [22, 19] },
-    { id: "sp_615", code: "615", name: "615 Office", type: "room", dept: "dept_admin", rect: [26, 19, 34, 28], door: [29.5, 19] },
-    { id: "sp_614", code: "614", name: "614 Examination Cell", type: "room", dept: "dept_admin", rect: [34, 19, 41, 28], door: [37, 19] },
-    // East computer lab wing
-    { id: "sp_613", code: "613", name: "613 Computer Laboratory-4", type: "room", dept: "dept_cse", rect: [43.5, 11, 48, 19], door: [43.5, 15.5] },
-    { id: "sp_612", code: "612", name: "612 Computer Lab-3", type: "room", dept: "dept_cse", rect: [48, 11, 52, 19], door: [49.5, 19], confidence: 0.65 },
-    { id: "sp_611", code: "611", name: "611 Computer Lab-2", type: "room", dept: "dept_cse", rect: [52, 11, 56, 19], door: [53.5, 19], confidence: 0.65 },
-    { id: "sp_609", code: "609", name: "609 Dean", type: "room", dept: "dept_admin", rect: [49.5, 6, 56, 11], door: [49.5, 8], confidence: 0.68 },
-    { id: "sp_610", code: "610", name: "610 Computer Laboratory-1", type: "room", dept: "dept_cse", rect: [41, 19, 50, 28], door: [43, 19] },
-    { id: "sp_6_ups", code: null, name: "UPS Room", type: "service", dept: "dept_cse", rect: [50, 23.5, 56, 28], door: [50, 25], confidence: 0.65 },
-    { id: "sp_6_sys", code: null, name: "System Admin Room", type: "service", dept: "dept_cse", rect: [50, 19, 56, 23.5], door: [50, 20.5], confidence: 0.65 },
+    // Mid-north row (flush to y = 28 outer shell, leaving x = 12..14.5 open NW passage and y = 14.5..19.2 open upper corridor)
+    { id: "sp_617", code: "617", name: "617 Store Room", type: "service", dept: "dept_admin", rect: [14.5, 19.2, 19, 28], door: [16.5, 19.2] },
+    { id: "sp_616", code: "616", name: "616 CE-Surveying Laboratory", type: "room", dept: "dept_ce", rect: [19, 19.2, 26, 28], door: [22, 19.2] },
+    { id: "sp_615", code: "615", name: "615 Office", type: "room", dept: "dept_admin", rect: [26, 19.2, 34, 28], door: [29.5, 19.2] },
+    { id: "sp_614", code: "614", name: "614 Examination Cell", type: "room", dept: "dept_admin", rect: [34, 19.2, 41, 28], door: [37, 19.2] },
+    // East computer lab wing (y = 11..17.4 below the y = 18.3 Computer Lab corridor; 610/SYS/UPS above at y = 19.2..28)
+    { id: "sp_613", code: "613", name: "613 Computer Laboratory-4", type: "room", dept: "dept_cse", rect: [43.5, 11, 48, 17.4], door: [45.5, 17.4] },
+    { id: "sp_612", code: "612", name: "612 Computer Lab-3", type: "room", dept: "dept_cse", rect: [48, 11, 52, 17.4], door: [50, 17.4], confidence: 0.65 },
+    { id: "sp_611", code: "611", name: "611 Computer Lab-2", type: "room", dept: "dept_cse", rect: [52, 11, 56, 17.4], door: [54, 17.4], confidence: 0.65 },
+    { id: "sp_609", code: "609", name: "609 Dean", type: "room", dept: "dept_admin", rect: [49.5, 8.5, 56, 11], door: [49.5, 9.75], confidence: 0.68 },
+    { id: "sp_610", code: "610", name: "610 Computer Laboratory-1", type: "room", dept: "dept_cse", rect: [41, 19.2, 48.6, 28], door: [44.5, 19.2] },
+    { id: "sp_6_ups", code: null, name: "UPS Room", type: "service", dept: "dept_cse", rect: [50.2, 23.6, 56, 28], door: [50.2, 25.5], confidence: 0.65 },
+    { id: "sp_6_sys", code: null, name: "System Admin Room", type: "service", dept: "dept_cse", rect: [50.2, 19.2, 56, 23.6], door: [50.2, 21.2], confidence: 0.65 },
     // NW wing & annex (x = 0..21, y = 21..38 with open x = 10..13.5 hallway)
     { id: "sp_618", code: "618", name: "618 Lab I Year Chemistry", type: "room", dept: "dept_bsh", rect: [0, 21, 12, 28], door: [12, 24.5] },
     { id: "sp_6_bsh", code: null, name: "BSH-Faculty Room", type: "room", dept: "dept_bsh", rect: [14.5, 28, 21, 31], door: [14.5, 29.5] },
@@ -641,7 +643,7 @@ export function createCollegeBuildingProject(
     // East wing ME labs
     { id: "sp_712", code: "712", name: "712 Lab ME-Industrial Engineering", type: "room", dept: "dept_me", rect: [42, 15.5, 48.5, 21], door: [44, 21] },
     { id: "sp_711", code: "711", name: "711 Lab Mechanical Engineering-I", type: "room", dept: "dept_me", rect: [48.5, 15.5, 56, 21], door: [51, 21] },
-    { id: "sp_713", code: "713", name: "713 Faculty Room", type: "room", dept: "dept_me", rect: [42, 12.5, 48.5, 15.5], door: [42, 14], confidence: 0.68 },
+    { id: "sp_713", code: "713", name: "713 Faculty Room", type: "room", dept: "dept_me", rect: [42, 12.5, 48.5, 15.5], confidence: 0.68 },
     { id: "sp_710", code: "710", name: "710 HMT-Laboratory", type: "room", dept: "dept_me", rect: [48.5, 12.5, 56, 15.5], confidence: 0.68 },
     { id: "sp_714", code: "714", name: "714 Lab ME-Mechatronics", type: "room", dept: "dept_me", rect: [42, 8.5, 48.5, 12.5], door: [44, 8.5] },
     { id: "sp_709", code: "709", name: "709 Lab ME-Heat & Mass Transfer-I", type: "room", dept: "dept_me", rect: [48.5, 8.5, 56, 12.5], door: [51, 8.5] },
@@ -696,7 +698,7 @@ export function createCollegeBuildingProject(
     { id: "sp_810", code: "810", name: "810 Lab ECE-Communication System", type: "room", dept: "dept_ece", rect: [42, 8.5, 47.5, 12.5], door: [44, 8.5] },
     { id: "sp_809", code: "809", name: "809 Lab ECE-Digital Electronics & MP", type: "room", dept: "dept_ece", rect: [47.5, 8.5, 56, 12.5], door: [50.5, 8.5] },
     // North row (y = 25..33, with x = 13..16 open NW stair/toilet passage)
-    { id: "sp_821", code: "821", name: "821 Seminar Hall", type: "lobby", dept: "dept_admin", rect: [0, 25, 13, 33], door: [7, 25], doorKind: "double_door", doorWidthM: 1.6 },
+    { id: "sp_821", code: "821", name: "821 Seminar Hall", type: "lobby", dept: "dept_admin", rect: [0, 25, 13, 33], door: [13, 27.5], doorKind: "double_door", doorWidthM: 1.6 },
     { id: "sp_822", code: "822", name: "822 Class Room I BTech ME", type: "room", dept: "dept_me", rect: [16, 25, 22, 33], door: [18.5, 25] },
     { id: "sp_823", code: "823", name: "823 Class Room I BTech CE", type: "room", dept: "dept_ce", rect: [22, 25, 28, 33], door: [24.5, 25] },
     { id: "sp_824", code: "824", name: "824 Faculty Room", type: "room", dept: "dept_bsh", rect: [28, 25, 31.5, 33], door: [29.8, 25] },
@@ -731,11 +733,12 @@ export function createCollegeBuildingProject(
     ],
     corridorSegments: [
       { id: "south", x1: 12.5, y1: 7.5, x2: 51.0, y2: 7.5, label: "Floor G South Corridor" },
+      { id: "se_dean", x1: 48.75, y1: 7.5, x2: 48.75, y2: 9.75, label: "Dean Office Foyer" },
       { id: "west", x1: 13.25, y1: 7.5, x2: 13.25, y2: 36.0, label: "Floor G West Corridor" },
-      { id: "breeze", x1: 28.5, y1: 7.5, x2: 28.5, y2: 17.5, label: "Central Courtyard Breezeway" },
-      { id: "north", x1: 13.25, y1: 17.5, x2: 53.5, y2: 17.5, label: "Floor G Upper Corridor" },
-      { id: "east", x1: 42.75, y1: 7.5, x2: 42.75, y2: 17.5, label: "Floor G East Lab Corridor" },
-      { id: "sys_spur", x1: 49.75, y1: 17.5, x2: 49.75, y2: 25.0, label: "Server & UPS Passage" },
+      { id: "breeze", x1: 28.5, y1: 7.5, x2: 28.5, y2: 18.3, label: "Central Courtyard Breezeway" },
+      { id: "north", x1: 13.25, y1: 18.3, x2: 54.0, y2: 18.3, label: "Floor G Upper Corridor" },
+      { id: "east", x1: 42.75, y1: 7.5, x2: 42.75, y2: 18.3, label: "Floor G East Lab Corridor" },
+      { id: "sys_spur", x1: 49.4, y1: 18.3, x2: 49.4, y2: 25.5, label: "Server & UPS Passage" },
       { id: "nw_spur", x1: 5.5, y1: 33.75, x2: 13.25, y2: 33.75, label: "NW Stair & Restroom Passage" },
       { id: "nw_lab", x1: 10.5, y1: 30.5, x2: 13.25, y2: 30.5, label: "NW Lab Vestibule" },
     ],
@@ -777,8 +780,7 @@ export function createCollegeBuildingProject(
       { id: "south", x1: 2.0, y1: 7.25, x2: 52.5, y2: 7.25, label: "Floor 1 South Corridor" },
       { id: "west_ver", x1: 2.0, y1: 7.25, x2: 2.0, y2: 23.5, label: "Floor 1 West Veranda" },
       { id: "breeze", x1: 28.0, y1: 7.25, x2: 28.0, y2: 23.5, label: "Floor 1 Central Breezeway" },
-      { id: "mid", x1: 17.0, y1: 15.0, x2: 41.75, y2: 15.0, label: "Floor 1 Faculty Passage" },
-      { id: "east", x1: 41.75, y1: 7.25, x2: 41.75, y2: 23.5, label: "Floor 1 East ME Corridor" },
+      { id: "mid", x1: 17.0, y1: 15.0, x2: 38.0, y2: 15.0, label: "Floor 1 Faculty Passage" },
       { id: "north", x1: 2.0, y1: 23.5, x2: 51.0, y2: 23.5, label: "Floor 1 North Corridor" },
       { id: "nw_pass", x1: 14.75, y1: 23.5, x2: 14.75, y2: 33.75, label: "Floor 1 NW Stair Passage" },
       { id: "nw_top", x1: 5.5, y1: 33.75, x2: 14.75, y2: 33.75, label: "Floor 1 NW Landing" },
@@ -815,9 +817,8 @@ export function createCollegeBuildingProject(
       { id: "south", x1: 13.1, y1: 7.25, x2: 52.0, y2: 7.25, label: "Floor 2 South Corridor" },
       { id: "west", x1: 13.1, y1: 6.5, x2: 13.1, y2: 23.0, label: "Floor 2 West Drawing Corridor" },
       { id: "breeze", x1: 27.0, y1: 7.25, x2: 27.0, y2: 23.0, label: "Floor 2 Central Breezeway" },
-      { id: "mid", x1: 13.1, y1: 15.0, x2: 41.75, y2: 15.0, label: "Floor 2 Lab Passage" },
-      { id: "east", x1: 41.75, y1: 7.25, x2: 41.75, y2: 23.0, label: "Floor 2 East ECE Corridor" },
-      { id: "north", x1: 7.0, y1: 23.0, x2: 53.5, y2: 23.0, label: "Floor 2 North Corridor" },
+      { id: "mid", x1: 13.1, y1: 15.0, x2: 38.0, y2: 15.0, label: "Floor 2 Lab Passage" },
+      { id: "north", x1: 13.1, y1: 23.0, x2: 53.5, y2: 23.0, label: "Floor 2 North Corridor" },
       { id: "nw_pass", x1: 14.5, y1: 23.0, x2: 14.5, y2: 33.75, label: "Floor 2 NW Stair Passage" },
       { id: "nw_top", x1: 5.5, y1: 33.75, x2: 14.5, y2: 33.75, label: "Floor 2 NW Landing" },
     ],
@@ -861,9 +862,7 @@ export function createCollegeBuildingProject(
 
   const allNodes = [...f6.nodes, ...f7.nodes, ...f8.nodes];
   const allEdges = [...f6.edges, ...f7.edges, ...f8.edges, ...stairEdges];
-  const allIssues = [...f6.issues, ...f7.issues, ...f8.issues].filter(
-    (i) => i.code !== "MISSING_NORTH_OFFSET" && i.code !== "UNCALIBRATED_SCALE"
-  );
+  const allIssues = [...f6.issues, ...f7.issues, ...f8.issues];
 
   return {
     id: facilityId,

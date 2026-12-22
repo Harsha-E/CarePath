@@ -114,16 +114,26 @@ export function computeExteriorWindowBays(
   wallHeightM: number,
   isExterior: boolean
 ): WindowBay[] {
-  if (!isExterior || spanLenM < 3.4 || wallHeightM < 2.0) return [];
-  const sillHeightM = 0.85;
-  const headHeightM = Math.min(wallHeightM - 0.28, 2.25);
-  if (headHeightM - sillHeightM < 0.7) return [];
+  if (!isExterior || spanLenM < 2.0 || wallHeightM < 1.8) return [];
+  const sillHeightM = 0.82;
+  const headHeightM = Math.min(wallHeightM - 0.24, 2.18);
+  if (headHeightM - sillHeightM < 0.65) return [];
 
-  const bayCount = Math.min(4, Math.max(1, Math.floor((spanLenM - 1.2) / 3.2)));
-  const bayWidth = Math.min(1.9, (spanLenM - 1.4 - (bayCount - 1) * 0.8) / bayCount);
-  if (bayWidth < 0.9) return [];
+  const edgeMargin = 0.55;
+  const usableLen = spanLenM - edgeMargin * 2;
+  if (usableLen < 0.85) return [];
 
-  const totalSpan = bayCount * bayWidth + (bayCount - 1) * 0.8;
+  const gap = 0.85;
+  const targetBay = 1.85;
+  // Distribute windows across the entire exterior facade instead of capping at 4 in the middle.
+  const bayCount = Math.min(
+    28,
+    Math.max(1, Math.floor((usableLen + gap) / (targetBay + gap)))
+  );
+  const bayWidth = Math.min(2.1, (usableLen - (bayCount - 1) * gap) / bayCount);
+  if (bayWidth < 0.85) return [];
+
+  const totalSpan = bayCount * bayWidth + (bayCount - 1) * gap;
   let cursor = (spanLenM - totalSpan) / 2;
   const bays: WindowBay[] = [];
   for (let i = 0; i < bayCount; i++) {
@@ -133,7 +143,7 @@ export function computeExteriorWindowBays(
       sillHeightM,
       headHeightM,
     });
-    cursor += bayWidth + 0.8;
+    cursor += bayWidth + gap;
   }
   return bays;
 }

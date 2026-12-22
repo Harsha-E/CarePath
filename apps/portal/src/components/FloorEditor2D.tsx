@@ -36,18 +36,30 @@ function polyBounds(ring: Array<[number, number]>) {
   return { w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY), cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
 }
 
-/** Split long labels cleanly into up to 2 lines so shafts never overlap neighbors. */
+/** Split labels cleanly into up to 3 balanced lines so narrow rooms never spill over walls. */
 function fitLabel(name: string, maxW: number, maxH: number): { lines: string[]; fontSize: number } {
-  const words = name.trim().split(/\s+/);
-  let lines: string[] = [name.trim()];
-  if (name.length > 9 && words.length >= 2 && maxW < 7.5) {
-    const mid = Math.ceil(words.length / 2);
-    lines = [words.slice(0, mid).join(" "), words.slice(mid).join(" ")];
+  const clean = name.trim();
+  const words = clean.split(/\s+/);
+  const targetChars = maxW < 4.2 ? 9 : maxW < 6.5 ? 13 : maxW < 9.5 ? 18 : 26;
+  const maxLines = maxH >= 4.5 ? 3 : 2;
+
+  const lines: string[] = [];
+  let current = "";
+  for (const w of words) {
+    const candidate = current ? `${current} ${w}` : w;
+    if (current && candidate.length > targetChars && lines.length < maxLines - 1) {
+      lines.push(current);
+      current = w;
+    } else {
+      current = candidate;
+    }
   }
+  if (current) lines.push(current);
+
   const longest = Math.max(...lines.map((l) => l.length), 1);
-  const byWidth = (maxW * 0.8) / (longest * 0.56);
-  const byHeight = (maxH * 0.55) / (lines.length * 1.25);
-  const fontSize = Math.max(0.32, Math.min(0.68, byWidth, byHeight));
+  const byWidth = (Math.max(1.2, maxW - 0.5) * 0.86) / (longest * 0.57);
+  const byHeight = (Math.max(1.2, maxH - 0.5) * 0.62) / (lines.length * 1.24);
+  const fontSize = Math.max(0.25, Math.min(0.64, byWidth, byHeight));
   return { lines, fontSize };
 }
 
@@ -200,12 +212,13 @@ export function FloorEditor2D({ floor, issues, selectedSpaceId, onSelectSpace }:
                 y={startY}
                 textAnchor="middle"
                 dominantBaseline="middle"
-                fontSize={fontSize}
-                fontWeight="700"
+                fontSize={space.type === "corridor" ? Math.min(0.52, fontSize) : fontSize}
+                fontWeight={space.type === "corridor" ? "600" : "700"}
                 fontFamily="Plus Jakarta Sans, DM Sans, sans-serif"
-                fill="#1e2738"
+                fill={space.type === "corridor" ? "#5a6b82" : "#1e2738"}
+                opacity={space.type === "corridor" ? 0.76 : 1}
                 stroke="#ffffff"
-                strokeWidth={fontSize * 0.22}
+                strokeWidth={fontSize * 0.24}
                 paintOrder="stroke"
                 strokeLinejoin="round"
               >

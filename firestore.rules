@@ -67,6 +67,7 @@ service cloud.firestore {
     // - Strictly tenant-isolated (cross-tenant reads & writes return PERMISSION_DENIED).
     // - Immutable tenant_id & id on update (migrations require server-side Admin SDK).
     // - Delete restricted to tenant admins.
+    // - Clients cannot forge `published` snapshots or mutate `verification_records` directly.
     match /tenants/{tenantId}/projects/{projectId} {
       allow read: if isTenantMember(tenantId);
       allow create: if hasRole(tenantId, ['admin', 'editor']) &&
@@ -74,15 +75,22 @@ service cloud.firestore {
         request.resource.data.id == projectId;
       allow update: if hasRole(tenantId, ['admin', 'editor']) &&
         request.resource.data.tenant_id == resource.data.tenant_id &&
-        request.resource.data.id == resource.data.id;
+        request.resource.data.id == resource.data.id &&
+        (!('verification_records' in request.resource.data) ||
+          request.resource.data.verification_records == resource.data.verification_records);
       allow delete: if hasRole(tenantId, ['admin']);
 
-      // Published snapshots are append-only / immutable once written.
+      // Published snapshots are SERVER-ONLY immutable records (written exclusively by Admin SDK / Cloud Function).
       match /published/{versionId} {
         allow read: if isTenantMember(tenantId);
-        allow create: if hasRole(tenantId, ['admin']);
-        allow update, delete: if false;
+        allow create, update, delete: if false;
       }
+    }
+
+    // Publicly readable approved bundles ONLY — never contains drafts, writable strictly by server.
+    match /public_bundles/{facilityId}/versions/{versionId} {
+      allow read: if true;
+      allow write: if false;
     }
 
     // Server-only migration audit logs (written exclusively via Firebase Admin SDK).

@@ -87,10 +87,13 @@ test("Wall opening carving physically splits solid walls instead of overlaying d
   assert.ok(Math.abs(res.spans[1].endDistM - res.spans[1].startDistM - 1.2) < 0.01);
 });
 
-test("Exterior window bays only generate on sufficiently wide exterior walls", () => {
-  assert.equal(computeExteriorWindowBays(8, 2.75, true).length > 0, true);
+test("Exterior window bays distribute across entire exterior facade including compact rooms", () => {
+  assert.equal(computeExteriorWindowBays(2.2, 2.75, true).length, 1);
+  assert.equal(computeExteriorWindowBays(8, 2.75, true).length >= 2, true);
+  // A 40 m facade must NOT stop at 4 centered windows — rooms at both ends need glazing.
+  assert.ok(computeExteriorWindowBays(40, 2.75, true).length >= 10);
   assert.equal(computeExteriorWindowBays(8, 2.75, false).length, 0);
-  assert.equal(computeExteriorWindowBays(2.2, 2.75, true).length, 0);
+  assert.equal(computeExteriorWindowBays(1.4, 2.75, true).length, 0);
 });
 
 test("pointInSpace respects interior courtyard holes", () => {
