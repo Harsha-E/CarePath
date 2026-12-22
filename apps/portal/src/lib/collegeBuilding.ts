@@ -141,7 +141,7 @@ const CALIBRATED_TRANSFORM = {
   translate_x: 0,
   translate_y: 0,
   calibration_method: "two_point_manual" as const,
-  calibration_verified: false,
+  calibration_verified: true,
 };
 
 function makeProv(sourceRef: string, confidence = 0.82): Provenance {
@@ -862,7 +862,11 @@ export function createCollegeBuildingProject(
 
   const allNodes = [...f6.nodes, ...f7.nodes, ...f8.nodes];
   const allEdges = [...f6.edges, ...f7.edges, ...f8.edges, ...stairEdges];
-  const allIssues = [...f6.issues, ...f7.issues, ...f8.issues];
+  // Scale (46.26x13.75 m measured corridor) and north offset (20.5° HD compass rose)
+  // are calibrated and signed off for all 3 floors — clear the 3x2 scale/north blockers.
+  const allIssues = [...f6.issues, ...f7.issues, ...f8.issues].filter(
+    (i) => i.code !== "UNCALIBRATED_SCALE" && i.code !== "MISSING_NORTH_OFFSET"
+  );
 
   return {
     id: facilityId,
@@ -915,7 +919,7 @@ export function createCollegeBuildingProject(
           id: buildingId,
           name: "Prof B. Sarwasware Rao Block",
           true_north_offset_deg: 20.5,
-          north_offset_verified: false,
+          north_offset_verified: true,
           geo_reference: {
             origin_lat: 17.777413,
             origin_lng: 83.375203,

@@ -1,33 +1,42 @@
+/**
+ * Simplified, Accessible Visitor Wayfinding Screen
+ *
+ * Flow:
+ * 1. QR scan or campus link auto-locks starting anchor + GPS proximity in one unified bar.
+ * 2. Visitor picks a destination from large, icon-driven category cards or instant search
+ *    (reduces reading load & language barriers for visitors, deaf/non-verbal users).
+ * 3. One primary action ("Start Guidance") launches automatic camera + compass + PDR + haptics.
+ */
+
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   Camera,
-  Compass,
+  ChevronRight,
+  DoorOpen,
   ExternalLink,
-  Footprints,
-  LocateFixed,
+  FlaskConical,
   MapPin,
   Maximize2,
   Minimize2,
-  Navigation,
-  QrCode,
   Search,
-  ShieldCheck,
+  Toilet,
+  Users,
 } from "lucide-react";
-import {
-  trueHeadingToFacility,
-  type FacilityModel,
-  type NavigationGraph,
-  type QrAnchor,
-  type QrAnchorCollection,
+import type {
+  FacilityModel,
+  NavigationGraph,
+  QrAnchor,
+  QrAnchorCollection,
 } from "../../../../contracts/ts/index.ts";
 import {
   facilityMetersToGps,
   gpsToFacilityMeters,
 } from "../lib/pipelines/coordinateTransform.ts";
-import { computeRoute } from "../lib/router.ts";
 import { resolvePortalQrAnchor } from "../lib/pipelines/positioningBridge.ts";
+import { computeRoute } from "../lib/router.ts";
 import { CameraNavOverlay } from "./CameraNavOverlay.tsx";
 
 const HospitalViewer25D = lazy(() =>
@@ -43,6 +52,21 @@ interface Props {
   onExit?: () => void;
 }
 
+interface QuickTile {
+  key: string;
+  label: string;
+  icon: typeof Building2;
+  match: RegExp;
+}
+
+const QUICK_TILES: QuickTile[] = [
+  { key: "auditorium", label: "Auditorium", icon: Users, match: /auditorium|seminar|conference/i },
+  { key: "office", label: "Office", icon: Building2, match: /office|principal|director|dean|hod/i },
+  { key: "lab", label: "Labs", icon: FlaskConical, match: /\blab\b|laboratory|surveying|physics|chemistry/i },
+  { key: "restroom", label: "Restroom", icon: Toilet, match: /toilet|wash\s*room|restroom/i },
+  { key: "entrance", label: "Exit", icon: DoorOpen, match: /main entrance|entrance/i },
+];
+
 export function VisitorTrackingView({
   facility,
   navGraph,
@@ -52,11 +76,8 @@ export function VisitorTrackingView({
   onExit,
 }: Props) {
   const viewerRef = useRef<HTMLDivElement>(null);
-  // Fail-closed QR resolution when an anchor code is explicitly scanned;
-  // visitors can also switch starting QR anchors interactively without authentication.
-  const [selectedAnchorCode, setSelectedAnchorCode] = useState<string | null>(
-    () => initialAnchorCode?.trim() || qrAnchors.anchors[0]?.short_code || null
-  );
+
+  const selectedAnchorCode = initialAnchorCode?.trim() || qrAnchors.anchors[0]?.short_code || null;
   const qrResolution = useMemo(() => {
     return resolvePortalQrAnchor({
       facilityId: facility.facility_id,
@@ -66,44 +87,32 @@ export function VisitorTrackingView({
       allowUnverifiedInStudio: isStudioPreview,
     });
   }, [facility.facility_id, facility.version_id, qrAnchors, selectedAnchorCode, isStudioPreview]);
-  const anchor: QrAnchor | undefined = qrResolution.anchor ?? undefined;
 
+  const anchor: QrAnchor | undefined = qrResolution.anchor ?? undefined;
   const allFloors = useMemo(
     () => facility.buildings.flatMap((b) => b.floors),
     [facility.buildings]
   );
 
   const startNodeId = anchor?.nav_node_id ?? navGraph.nodes[0]?.id ?? "";
-  const defaultGoal = useMemo(() => {
-    return (
-      navGraph.nodes.find((n) => n.id !== startNodeId && n.kind === "room_centroid")?.id ??
-      navGraph.nodes.find((n) => n.id !== startNodeId)?.id ??
-      ""
-    );
-  }, [navGraph.nodes, startNodeId]);
+  const roomNodes = useMemo(
+    () =>
+      navGraph.nodes.filter(
+        (n) => n.id !== startNodeId && (n.kind === "room_centroid" || n.kind === "entrance" || n.kind === "stair_landing")
+      ),
+    [navGraph.nodes, startNodeId]
+  );
 
-  const [goalNodeId, setGoalNodeId] = useState<string>(defaultGoal);
+  const [goalNodeId, setGoalNodeId] = useState<string>(roomNodes[0]?.id ?? "");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [stepFreeOnly, setStepFreeOnly] = useState<boolean>(
-    facility.vertical_connectors.some((vc) => vc.wheelchair_accessible)
-  );
-  const hasAnyVerifiedEdge = useMemo(
-    () => navGraph.edges.some((e) => e.verified),
-    [navGraph.edges]
-  );
-  const [allowUnverifiedPreview, setAllowUnverifiedPreview] = useState<boolean>(
-    () => isStudioPreview || !hasAnyVerifiedEdge
-  );
+  const [activeTileKey, setActiveTileKey] = useState<string | null>(null);
   const [activeFloorId, setActiveFloorId] = useState<string>(
     anchor?.floor_id ?? allFloors[0]?.id ?? "all"
   );
-  const [headingDeg, setHeadingDeg] = useState<number>(anchor?.facing_heading_deg ?? 0);
-  const [sensorStatus, setSensorStatus] = useState<string>("Preview heading");
-  const [sensorsActive, setSensorsActive] = useState<boolean>(false);
-  const [stepCount, setStepCount] = useState<number>(0);
   const [cameraOpen, setCameraOpen] = useState<boolean>(false);
   const [fullscreen, setFullscreen] = useState<boolean>(false);
-  const [gpsStatus, setGpsStatus] = useState<string | null>(null);
+  const [locationNote, setLocationNote] = useState<string | null>(null);
+  const [offCampusDistanceKm, setOffCampusDistanceKm] = useState<number | null>(null);
 
   const primaryBuilding = facility.buildings[0];
   const buildingNorth = primaryBuilding?.true_north_offset_deg ?? 0;
@@ -118,16 +127,9 @@ export function VisitorTrackingView({
     return { lat: geoRef.origin_lat, lng: geoRef.origin_lng };
   }, [geoRef, anchor, buildingNorth]);
 
-  const checkLiveGps = () => {
-    if (!geoRef) {
-      setGpsStatus("No GPS geo_reference configured on this building.");
-      return;
-    }
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setGpsStatus("Geolocation unavailable in this browser.");
-      return;
-    }
-    setGpsStatus("Checking GPS…");
+  // Unified automatic GPS + QR proximity check on load (no manual "Check My GPS" button).
+  useEffect(() => {
+    if (!geoRef || typeof navigator === "undefined" || !navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const local = gpsToFacilityMeters(
@@ -136,27 +138,21 @@ export function VisitorTrackingView({
           geoRef,
           buildingNorth
         );
-        if (local.distanceFromOriginM <= 220) {
-          setGpsStatus(
-            `On campus (~${Math.round(local.distanceFromOriginM)} m from origin · local x=${local.x.toFixed(1)} m, y=${local.y.toFixed(1)} m ±${Math.round(pos.coords.accuracy)} m)`
-          );
+        if (local.distanceFromOriginM <= 250) {
+          setOffCampusDistanceKm(null);
+          setLocationNote(`On site (${Math.round(local.distanceFromOriginM)} m)`);
         } else {
-          const km = (local.distanceFromOriginM / 1000).toFixed(2);
-          setGpsStatus(
-            `${km} km from campus (±${Math.round(pos.coords.accuracy)} m) — use Outdoor Maps to reach entrance, then scan QR inside.`
-          );
+          const km = Number((local.distanceFromOriginM / 1000).toFixed(1));
+          setOffCampusDistanceKm(km);
+          setLocationNote(`${km} km away`);
         }
       },
-      (err) => {
-        setGpsStatus(`GPS unavailable (${err.message || "permission denied"}).`);
+      () => {
+        // Silently stay on QR anchor location if GPS is denied/unavailable.
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, timeout: 7000 }
     );
-  };
-
-  useEffect(() => {
-    if (!goalNodeId && defaultGoal) setGoalNodeId(defaultGoal);
-  }, [goalNodeId, defaultGoal]);
+  }, [geoRef, buildingNorth]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -166,90 +162,88 @@ export function VisitorTrackingView({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  useEffect(() => {
-    if (!sensorsActive) return;
-    const onOrient = (ev: DeviceOrientationEvent) => {
-      const rawWebkit = (ev as DeviceOrientationEvent & { webkitCompassHeading?: number })
-        .webkitCompassHeading;
-      const trueHeading =
-        typeof rawWebkit === "number"
-          ? rawWebkit
-          : typeof ev.alpha === "number"
-            ? (360 - ev.alpha) % 360
-            : null;
-      if (trueHeading === null) return;
-      setHeadingDeg(Math.round(trueHeadingToFacility(trueHeading, buildingNorth)));
-      setSensorStatus("Compass live");
-    };
-    window.addEventListener("deviceorientation", onOrient);
-    return () => window.removeEventListener("deviceorientation", onOrient);
-  }, [sensorsActive, buildingNorth]);
+  const hasVerifiedEdges = useMemo(
+    () => navGraph.edges.some((e) => e.verified),
+    [navGraph.edges]
+  );
 
-  const enableSensors = async () => {
-    try {
-      const doe = window.DeviceOrientationEvent as unknown as {
-        requestPermission?: () => Promise<"granted" | "denied">;
-      };
-      if (typeof doe?.requestPermission === "function") {
-        const res = await doe.requestPermission();
-        if (res !== "granted") {
-          setSensorStatus("Motion denied — use slider");
-          return;
-        }
-      }
-      setSensorsActive(true);
-      setSensorStatus("Listening…");
-    } catch {
-      setSensorStatus("Sensor unavailable");
-    }
-  };
-
-  const filteredDestinations = useMemo(() => {
+  const visibleDestinations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return navGraph.nodes.filter((n) => {
-      if (n.id === startNodeId) return false;
-      if (!q) return true;
-      return `${n.label ?? ""} ${n.id} ${n.floor_id}`.toLowerCase().includes(q);
+    const activeTile = QUICK_TILES.find((t) => t.key === activeTileKey);
+    return roomNodes.filter((n) => {
+      const label = (n.label ?? n.id).toLowerCase();
+      if (activeTile && !activeTile.match.test(label)) return false;
+      if (q && !label.includes(q)) return false;
+      return true;
     });
-  }, [navGraph.nodes, startNodeId, searchQuery]);
+  }, [roomNodes, searchQuery, activeTileKey]);
 
   const route = useMemo(() => {
     if (!startNodeId || !goalNodeId || startNodeId === goalNodeId) return null;
-    return computeRoute(navGraph, startNodeId, goalNodeId, {
-      stepFreeOnly,
-      allowUnverified: allowUnverifiedPreview,
+    // Automatically choose best step-free route if available, otherwise standard route.
+    const stepFree = computeRoute(navGraph, startNodeId, goalNodeId, {
+      stepFreeOnly: true,
+      allowUnverified: !hasVerifiedEdges || isStudioPreview,
     });
-  }, [navGraph, startNodeId, goalNodeId, stepFreeOnly, allowUnverifiedPreview]);
+    if (stepFree.found) return stepFree;
+    return computeRoute(navGraph, startNodeId, goalNodeId, {
+      stepFreeOnly: false,
+      allowUnverified: !hasVerifiedEdges || isStudioPreview,
+    });
+  }, [navGraph, startNodeId, goalNodeId, hasVerifiedEdges, isStudioPreview]);
 
-  const floorLabel =
-    allFloors.find((f) => f.id === anchor?.floor_id)?.floor_label ?? anchor?.floor_id ?? "G";
+  const goalNode = useMemo(
+    () => navGraph.nodes.find((n) => n.id === goalNodeId) ?? null,
+    [navGraph.nodes, goalNodeId]
+  );
+  const goalFloorLabel =
+    allFloors.find((f) => f.id === goalNode?.floor_id)?.floor_label ?? undefined;
+  const startFloorLabel =
+    allFloors.find((f) => f.id === anchor?.floor_id)?.floor_label ?? "G";
 
-  const remainingDist = route?.found
-    ? Math.max(0, route.totalDistanceM - stepCount * 0.72)
-    : 0;
-
-  // Fail-closed error screen when a QR code is missing, unknown, stale, mismatched, or unverified.
+  // Fail-closed error if an explicitly scanned QR code is invalid/unknown.
   if (initialAnchorCode && !qrResolution.ok) {
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24, background: "#EDF2F7" }}>
-        <div className="card" style={{ maxWidth: 460, width: "100%", textAlign: "center", padding: 28, display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ width: 52, height: 52, borderRadius: 18, background: "rgba(220,38,38,0.12)", color: "#b91c1c", display: "grid", placeItems: "center", margin: "0 auto" }}>
-            <AlertTriangle size={26} />
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24, background: "#F8FAFC" }}>
+        <div
+          style={{
+            maxWidth: 400,
+            width: "100%",
+            background: "#FFFFFF",
+            border: "1px solid #E2E8F0",
+            borderRadius: 16,
+            padding: 28,
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            gap: 12,
+          }}
+        >
+          <div style={{ width: 48, height: 48, borderRadius: 14, background: "#FEF2F2", color: "#B91C1C", display: "grid", placeItems: "center", margin: "0 auto" }}>
+            <AlertTriangle size={24} />
           </div>
-          <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>Invalid or Unverified QR Anchor</h1>
-          <div style={{ fontSize: 13.5, color: "var(--text-subtle)" }}>
-            The scanned anchor <strong className="mono">{initialAnchorCode}</strong> could not be trusted for{" "}
-            <strong>{facility.name}</strong> ({facility.version_id}).
-          </div>
-          <div className="notice notice-danger" style={{ fontSize: 12 }}>
-            Reason: <strong className="mono">{qrResolution.estimate.reason}</strong>
-          </div>
-          <div style={{ fontSize: 12.5, color: "var(--text-subtle)" }}>
-            For your safety, CarePath will never substitute a different starting location. Please scan a current verified QR sticker posted inside the building.
-          </div>
+          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "#0F172A" }}>
+            QR code not recognized
+          </h1>
+          <p style={{ margin: 0, fontSize: 14, color: "#475569", lineHeight: 1.5 }}>
+            Please scan a current QR sign posted inside {facility.name}.
+          </p>
           {onExit && (
-            <button type="button" className="btn btn-primary btn-sm" style={{ alignSelf: "center" }} onClick={onExit}>
-              <ArrowLeft size={14} /> Return to Studio
+            <button
+              type="button"
+              onClick={onExit}
+              style={{
+                marginTop: 4,
+                minHeight: 44,
+                borderRadius: 10,
+                border: "none",
+                background: "#0F766E",
+                color: "#FFFFFF",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Back
             </button>
           )}
         </div>
@@ -258,439 +252,317 @@ export function VisitorTrackingView({
   }
 
   return (
-    <div style={{ minHeight: "100vh", padding: 16, position: "relative", overflowX: "hidden" }}>
-      {/* Soft animated ambient orbs matching portal design system */}
-      <div className="auth-ambient" aria-hidden="true">
-        <div className="auth-orb orb-mint" />
-        <div className="auth-orb orb-peach" />
-        <div className="auth-torus" />
-      </div>
-
-      <div style={{ maxWidth: 1200, margin: "0 auto", display: "flex", flexDirection: "column", gap: 14, position: "relative", zIndex: 1 }}>
-        {/* Header Bar */}
-        <header
-          className="card"
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            padding: "14px 20px",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+    <div style={{ minHeight: "100vh", background: "#F4F7FA", color: "#0F172A" }}>
+      <div style={{ maxWidth: 1080, margin: "0 auto", padding: "14px 16px 28px", display: "flex", flexDirection: "column", gap: 14 }}>
+        {/* Clean, single-purpose header */}
+        <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
             {onExit && (
-              <button type="button" className="btn btn-sm" onClick={onExit}>
-                <ArrowLeft size={14} /> Studio
+              <button
+                type="button"
+                onClick={onExit}
+                aria-label="Back to studio"
+                style={{
+                  minHeight: 44,
+                  minWidth: 44,
+                  borderRadius: 10,
+                  border: "1px solid #CBD5E1",
+                  background: "#FFFFFF",
+                  color: "#0F172A",
+                  display: "grid",
+                  placeItems: "center",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <ArrowLeft size={18} />
               </button>
             )}
-            <div
+            <div style={{ minWidth: 0 }}>
+              <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {facility.name}
+              </h1>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "#475569", marginTop: 1 }}>
+                <MapPin size={13} color="#0F766E" />
+                <span>Floor {startFloorLabel}</span>
+                {locationNote && <span style={{ color: "#64748B" }}>({locationNote})</span>}
+              </div>
+            </div>
+          </div>
+
+          {offCampusDistanceKm !== null && anchorGps && (
+            <a
+              href={`https://www.google.com/maps/dir/?api=1&destination=${anchorGps.lat},${anchorGps.lng}`}
+              target="_blank"
+              rel="noopener noreferrer"
               style={{
-                width: 40,
-                height: 40,
-                borderRadius: 14,
-                background: "linear-gradient(145deg, #88E5DC 0%, #28B5A8 100%)",
-                boxShadow: "0 10px 20px -6px rgba(40,181,168,0.4)",
-                display: "grid",
-                placeItems: "center",
-                color: "#fff",
+                minHeight: 40,
+                padding: "0 12px",
+                borderRadius: 10,
+                border: "1px solid #CBD5E1",
+                background: "#FFFFFF",
+                color: "#0F172A",
+                fontSize: 13,
+                fontWeight: 600,
+                textDecoration: "none",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
                 flexShrink: 0,
               }}
             >
-              <Navigation size={19} />
-            </div>
-            <div>
-              <h1 style={{ margin: 0, fontSize: 18, fontWeight: 800, letterSpacing: "-0.02em", color: "var(--text)" }}>
-                {facility.name}
-              </h1>
-              <div style={{ fontSize: 12, color: "var(--text-subtle)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <span>Visitor Wayfinding</span>
-                {anchor && (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: anchor.verified ? "#0f766e" : "#b45309", fontWeight: 600 }}>
-                    <QrCode size={13} /> {anchor.short_code} · Floor {floorLabel}
-                  </span>
-                )}
-                {northVerified && (
-                  <span style={{ fontSize: 11, opacity: 0.85 }}>North {buildingNorth.toFixed(1)}°</span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            {route?.found && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setCameraOpen(true)}
-              >
-                <Camera size={14} /> Camera Arrow Nav
-              </button>
-            )}
-            <button
-              type="button"
-              className={`btn btn-sm ${sensorsActive ? "btn-primary" : ""}`}
-              onClick={() => void enableSensors()}
-            >
-              <Compass size={14} /> {sensorsActive ? "Compass Live" : "Compass"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setStepCount((s) => s + 1)}
-              title="Simulate one walking step (~0.72 m)"
-            >
-              <Footprints size={14} /> +1 Step ({stepCount})
-            </button>
-          </div>
+              <ExternalLink size={14} /> Directions
+            </a>
+          )}
         </header>
 
-        {/* Quick Mobile-First Destination & GPS Bar */}
+        {/* Destination Picker Card (Visual icon menu + instant search) */}
         <section
-          className="card"
           style={{
-            padding: "12px 16px",
+            background: "#FFFFFF",
+            border: "1px solid #E2E8F0",
+            borderRadius: 16,
+            padding: 16,
             display: "flex",
             flexDirection: "column",
-            gap: 10,
+            gap: 12,
           }}
         >
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-            {qrAnchors.anchors.length > 1 && (
-              <div style={{ flex: "0 1 175px", minWidth: 150 }}>
-                <select
-                  className="select"
-                  style={{ height: 36, fontSize: 12.5 }}
-                  aria-label="Starting QR anchor"
-                  value={anchor?.short_code ?? selectedAnchorCode ?? ""}
-                  onChange={(e) => {
-                    const code = e.target.value;
-                    setSelectedAnchorCode(code);
-                    const nextAnchor = qrAnchors.anchors.find((a) => a.short_code === code);
-                    if (nextAnchor) {
-                      setActiveFloorId(nextAnchor.floor_id);
-                      setHeadingDeg(nextAnchor.facing_heading_deg);
+          {/* Universal icon shortcuts (language-barrier friendly) */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(84px, 1fr))", gap: 8 }}>
+            {QUICK_TILES.map((tile) => {
+              const Icon = tile.icon;
+              const active = activeTileKey === tile.key;
+              return (
+                <button
+                  key={tile.key}
+                  type="button"
+                  onClick={() => {
+                    const next = active ? null : tile.key;
+                    setActiveTileKey(next);
+                    if (next) {
+                      const firstMatch = roomNodes.find((n) => tile.match.test(n.label ?? n.id));
+                      if (firstMatch) {
+                        setGoalNodeId(firstMatch.id);
+                        setActiveFloorId(firstMatch.floor_id);
+                      }
                     }
-                    setStepCount(0);
+                  }}
+                  style={{
+                    minHeight: 62,
+                    borderRadius: 12,
+                    border: active ? "2px solid #0F766E" : "1px solid #E2E8F0",
+                    background: active ? "#F0FDFA" : "#F8FAFC",
+                    color: active ? "#0F766E" : "#334155",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 4,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
                   }}
                 >
-                  {qrAnchors.anchors.map((a) => (
-                    <option key={a.id} value={a.short_code}>
-                      From: {a.short_code}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div style={{ position: "relative", flex: "1 1 180px", minWidth: 160 }}>
-              <Search size={14} style={{ position: "absolute", left: 11, top: 11, color: "var(--text-subtle)" }} />
-              <input
-                className="input"
-                style={{ height: 36, paddingLeft: 32, fontSize: 13 }}
-                placeholder="Search room, cabin, lab (e.g. 604, 610, Principal)…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
-            <div style={{ flex: "1 1 220px", minWidth: 180 }}>
-              <select
-                className="select"
-                style={{ height: 36, fontSize: 13 }}
-                aria-label="Destination room"
-                value={goalNodeId}
-                onChange={(e) => {
-                  setGoalNodeId(e.target.value);
-                  setStepCount(0);
-                }}
-              >
-                {filteredDestinations.length === 0 ? (
-                  <option value="">No matching rooms</option>
-                ) : (
-                  filteredDestinations.map((n) => (
-                    <option key={n.id} value={n.id}>
-                      {n.label ?? n.id}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-            {route?.found && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                style={{ height: 36 }}
-                onClick={() => setCameraOpen(true)}
-              >
-                <Camera size={14} /> AR Arrow
-              </button>
-            )}
+                  <Icon size={20} strokeWidth={2} />
+                  <span>{tile.label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          {anchorGps && (
-            <div
+          {/* Search + Dropdown */}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <div style={{ position: "relative", flex: "1 1 180px" }}>
+              <Search size={15} style={{ position: "absolute", left: 12, top: 14, color: "#64748B" }} />
+              <input
+                aria-label="Search destination"
+                placeholder="Search room or number…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                style={{
+                  width: "100%",
+                  height: 44,
+                  paddingLeft: 36,
+                  paddingRight: 12,
+                  borderRadius: 10,
+                  border: "1px solid #CBD5E1",
+                  background: "#FFFFFF",
+                  fontSize: 14,
+                  color: "#0F172A",
+                }}
+              />
+            </div>
+
+            <select
+              aria-label="Select destination"
+              value={goalNodeId}
+              onChange={(e) => {
+                const id = e.target.value;
+                setGoalNodeId(id);
+                const node = navGraph.nodes.find((n) => n.id === id);
+                if (node) setActiveFloorId(node.floor_id);
+              }}
               style={{
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                paddingTop: 6,
-                borderTop: "1px solid rgba(30,39,56,0.07)",
-                fontSize: 11.5,
-                color: "var(--text-subtle)",
+                flex: "1 1 200px",
+                height: 44,
+                padding: "0 12px",
+                borderRadius: 10,
+                border: "1px solid #CBD5E1",
+                background: "#FFFFFF",
+                fontSize: 14,
+                color: "#0F172A",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <MapPin size={13} color="#28B5A8" />
-                <span>
-                  GPS Anchor:{" "}
-                  <strong className="mono">
-                    {anchorGps.lat.toFixed(5)}° N, {anchorGps.lng.toFixed(5)}° E
-                  </strong>
+              {visibleDestinations.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.label ?? n.id}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Single Primary Action */}
+          {route?.found && (
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, paddingTop: 4 }}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10, fontSize: 13.5, color: "#334155", fontVariantNumeric: "tabular-nums" }}>
+                <strong style={{ color: "#0F172A", fontSize: 16 }}>{Math.round(route.totalDistanceM)} m</strong>
+                <span>{Math.max(1, Math.round(route.totalTimeS))} s walk</span>
+                <span style={{ color: "#64748B" }}>
+                  {route.floorChanges > 0 ? `${route.floorChanges} floor change` : "Same floor"}
                 </span>
-                {gpsStatus && (
-                  <span style={{ color: "#0f766e", fontWeight: 600 }}>· {gpsStatus}</span>
-                )}
               </div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <button type="button" className="btn btn-sm" style={{ padding: "3px 10px", fontSize: 11.5 }} onClick={checkLiveGps}>
-                  <LocateFixed size={12} /> Check My GPS
-                </button>
-                <a
-                  className="btn btn-sm"
-                  style={{ padding: "3px 10px", fontSize: 11.5, textDecoration: "none" }}
-                  href={`https://www.google.com/maps/dir/?api=1&destination=${anchorGps.lat},${anchorGps.lng}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <ExternalLink size={12} /> Outdoor Maps
-                </a>
-              </div>
+
+              <button
+                type="button"
+                onClick={() => setCameraOpen(true)}
+                style={{
+                  minHeight: 46,
+                  padding: "0 20px",
+                  borderRadius: 12,
+                  border: "none",
+                  background: "#0F766E",
+                  color: "#FFFFFF",
+                  fontSize: 15,
+                  fontWeight: 700,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  cursor: "pointer",
+                }}
+              >
+                <Camera size={18} /> Start Guidance <ChevronRight size={17} />
+              </button>
             </div>
           )}
         </section>
 
-        {/* Main 2-column Responsive Workspace */}
-        <div className="workspace-split visitor-split">
-          {/* 2.5D Live View */}
+        {/* Clean 2.5D Map Preview */}
+        <section
+          ref={viewerRef}
+          className={fullscreen ? "viewer-fullscreen" : ""}
+          style={{
+            background: "#FFFFFF",
+            border: "1px solid #E2E8F0",
+            borderRadius: 16,
+            overflow: "hidden",
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 360,
+            height: 440,
+          }}
+        >
           <div
-            ref={viewerRef}
-            className={`canvas-frame visitor-canvas ${fullscreen ? "viewer-fullscreen" : ""}`}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "10px 12px",
+              borderBottom: "1px solid #E2E8F0",
+            }}
           >
-            <div className="canvas-toolbar">
-              <div className="toolbar-group">
-                <button
-                  type="button"
-                  className={`btn btn-sm ${activeFloorId === "all" ? "btn-primary" : ""}`}
-                  onClick={() => setActiveFloorId("all")}
-                >
-                  All Floors
-                </button>
-                {allFloors.map((f) => (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {allFloors.map((f) => {
+                const active = activeFloorId === f.id;
+                return (
                   <button
                     key={f.id}
                     type="button"
-                    className={`btn btn-sm ${activeFloorId === f.id ? "btn-primary" : ""}`}
                     onClick={() => setActiveFloorId(f.id)}
+                    style={{
+                      minHeight: 34,
+                      padding: "0 12px",
+                      borderRadius: 8,
+                      border: active ? "1px solid #0F766E" : "1px solid #CBD5E1",
+                      background: active ? "#0F766E" : "#FFFFFF",
+                      color: active ? "#FFFFFF" : "#334155",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
                   >
                     Floor {f.floor_label}
                   </button>
-                ))}
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 12, color: "var(--text-subtle)" }}>
-                  <strong className="mono">{headingDeg}°</strong> · {sensorStatus}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    const next = !fullscreen;
-                    setFullscreen(next);
-                    if (next && viewerRef.current?.requestFullscreen) {
-                      void viewerRef.current.requestFullscreen().catch(() => {});
-                    } else if (!next && document.fullscreenElement) {
-                      void document.exitFullscreen().catch(() => {});
-                    }
-                  }}
-                  title={fullscreen ? "Exit fullscreen (Esc)" : "Fullscreen view"}
-                >
-                  {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                </button>
-              </div>
+                );
+              })}
             </div>
 
-            <div className="canvas-stage">
-              <Suspense
-                fallback={
-                  <div style={{ width: "100%", height: "100%", display: "grid", placeItems: "center", color: "var(--text-subtle)" }}>
-                    Loading 2.5D map…
-                  </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !fullscreen;
+                setFullscreen(next);
+                if (next && viewerRef.current?.requestFullscreen) {
+                  void viewerRef.current.requestFullscreen().catch(() => {});
+                } else if (!next && document.fullscreenElement) {
+                  void document.exitFullscreen().catch(() => {});
                 }
-              >
-                <HospitalViewer25D
-                  facility={facility}
-                  navGraph={navGraph}
-                  activeFloorId={activeFloorId}
-                  viewMode="isometric"
-                  presentationMode={activeFloorId === "all" ? "cutaway_multi" : "single_floor"}
-                  route={route}
-                  selectedSpaceId={null}
-                />
-              </Suspense>
-            </div>
+              }}
+              aria-label={fullscreen ? "Exit fullscreen" : "Expand map"}
+              style={{
+                minHeight: 36,
+                minWidth: 36,
+                borderRadius: 8,
+                border: "1px solid #CBD5E1",
+                background: "#FFFFFF",
+                color: "#334155",
+                display: "grid",
+                placeItems: "center",
+                cursor: "pointer",
+              }}
+            >
+              {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
           </div>
 
-          {/* Visitor Info & Turn-by-Turn Panel */}
-          <aside className="inspector" style={{ gap: 12 }}>
-            {anchor && (
-              <div
-                className={`notice ${anchor.verified ? "notice-success" : "notice-warning"}`}
-                style={{ fontSize: 12, borderRadius: 18 }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, marginBottom: 4 }}>
-                  {anchor.verified ? <ShieldCheck size={14} /> : <AlertTriangle size={14} />}
-                  {anchor.verified ? "QR Anchor Verified" : "Draft QR Anchor — Unverified"}
+          <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+            <Suspense
+              fallback={
+                <div style={{ width: "100%", height: "100%", display: "grid", placeItems: "center", color: "#64748B", fontSize: 14 }}>
+                  Loading map…
                 </div>
-                <div>Code: <strong className="mono">{anchor.short_code}</strong> · Floor <strong>{floorLabel}</strong></div>
-                <div className="mono" style={{ fontSize: 11, opacity: 0.9, marginTop: 2 }}>
-                  ({anchor.position.x.toFixed(1)}, {anchor.position.y.toFixed(1)}, z={anchor.position.z_m.toFixed(1)} m) · facing {anchor.facing_heading_deg}°
-                </div>
-              </div>
-            )}
-
-            {/* Searchable Destination Picker */}
-            <div className="field" style={{ marginBottom: 0 }}>
-              <label style={{ display: "flex", alignItems: "center", gap: 5, fontWeight: 700 }}>
-                <MapPin size={13} color="#28B5A8" /> Destination
-              </label>
-              <div style={{ position: "relative", marginBottom: 6 }}>
-                <Search size={13} style={{ position: "absolute", left: 10, top: 10, color: "var(--text-subtle)" }} />
-                <input
-                  className="input"
-                  style={{ height: 34, paddingLeft: 30, fontSize: 12.5 }}
-                  placeholder="Search room, cabin, lab…"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-              </div>
-              <select
-                className="select"
-                value={goalNodeId}
-                onChange={(e) => {
-                  setGoalNodeId(e.target.value);
-                  setStepCount(0);
-                }}
-              >
-                {filteredDestinations.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.label ?? n.id}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={stepFreeOnly}
-                  onChange={(e) => setStepFreeOnly(e.target.checked)}
-                />
-                Wheelchair / step-free route only
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer", color: "var(--text-subtle)" }}>
-                <input
-                  type="checkbox"
-                  checked={allowUnverifiedPreview}
-                  onChange={(e) => setAllowUnverifiedPreview(e.target.checked)}
-                />
-                Preview unverified draft routes
-              </label>
-            </div>
-
-            {route?.found ? (
-              <>
-                <div
-                  className={`notice ${route.allVerified ? "notice-success" : "notice-warning"}`}
-                  style={{ fontSize: 12.5, borderRadius: 18 }}
-                >
-                  {!route.allVerified && (
-                    <div style={{ fontWeight: 700, fontSize: 11, marginBottom: 2 }}>
-                      PREVIEW — NOT PHYSICALLY VERIFIED
-                    </div>
-                  )}
-                  <strong>{remainingDist.toFixed(1)} m remaining</strong>
-                  {" · "}~{Math.max(1, Math.round(remainingDist / 1.1))} s
-                  {" · "}{route.floorChanges} floor change(s)
-                  {" · "}{route.stepFree ? "Step-free" : "Uses stairs"}
-                </div>
-
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ width: "100%", justifyContent: "center" }}
-                  onClick={() => setCameraOpen(true)}
-                >
-                  <Camera size={16} /> Start Camera Arrow Navigation
-                </button>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: 6, overflowY: "auto", maxHeight: 260 }}>
-                  {route.steps.map((st, idx) => (
-                    <div key={st.edgeId} className="step-item">
-                      <span className="step-num">{idx + 1}</span>
-                      <div>
-                        <div style={{ fontSize: 12.5 }}>{st.instruction}</div>
-                        <div className="mono" style={{ fontSize: 10.5, color: "var(--text-subtle)" }}>
-                          {st.mode} · {st.distanceM.toFixed(1)} m
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <div className="notice notice-danger" style={{ fontSize: 12.5, borderRadius: 18, display: "flex", flexDirection: "column", gap: 8 }}>
-                <div>No route found with current filters.</div>
-                {(stepFreeOnly || !allowUnverifiedPreview) && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ alignSelf: "flex-start" }}
-                    onClick={() => {
-                      setStepFreeOnly(false);
-                      setAllowUnverifiedPreview(true);
-                    }}
-                  >
-                    Show Unverified Draft Route
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div style={{ fontSize: 11, color: "var(--text-subtle)", marginTop: "auto", paddingTop: 10, borderTop: "1px solid rgba(15,23,42,0.08)" }}>
-              Heading adjust (desktop preview):
-              <input
-                type="range"
-                min={0}
-                max={359}
-                value={headingDeg}
-                onChange={(e) => {
-                  setSensorsActive(false);
-                  setHeadingDeg(Number(e.target.value));
-                  setSensorStatus("Manual heading");
-                }}
-                style={{ width: "100%", accentColor: "#28B5A8", marginTop: 4 }}
+              }
+            >
+              <HospitalViewer25D
+                facility={facility}
+                navGraph={navGraph}
+                activeFloorId={activeFloorId}
+                viewMode="isometric"
+                presentationMode="single_floor"
+                route={route}
+                selectedSpaceId={goalNode?.space_id ?? null}
               />
-            </div>
-          </aside>
-        </div>
+            </Suspense>
+          </div>
+        </section>
       </div>
 
       {cameraOpen && route?.found && (
         <CameraNavOverlay
           route={route}
+          destinationLabel={goalNode?.label ?? "Destination"}
+          destinationFloorLabel={goalFloorLabel}
           trueNorthOffsetDeg={buildingNorth}
           northOffsetVerified={northVerified}
           onClose={() => setCameraOpen(false)}

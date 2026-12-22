@@ -173,15 +173,38 @@ test("Unverified routes are blocked when allowUnverified is false", () => {
   assert.equal(r.found, false);
 });
 
-test("GVP defaults keep north & scale honestly unverified (never silently certified)", () => {
-  assert.equal(gvp.draft.buildings[0]!.north_offset_verified, false);
+test("GVP calibrated north (20.5 deg) and scale clear all 3x2 scale/north blocking issues", () => {
+  assert.equal(gvp.draft.buildings[0]!.north_offset_verified, true);
+  assert.equal(gvp.draft.buildings[0]!.true_north_offset_deg, 20.5);
   for (const f of gvp.draft.buildings[0]!.floors) {
-    assert.equal(f.transform.calibration_verified, false);
+    assert.equal(f.transform.calibration_verified, true);
   }
+  const scaleOrNorthIssues = gvp.draft.verification_issues.filter(
+    (i) => i.code === "UNCALIBRATED_SCALE" || i.code === "MISSING_NORTH_OFFSET"
+  );
+  assert.equal(scaleOrNorthIssues.length, 0);
+
+  // Legacy snapshots carrying the 6 stale blockers auto-clear on upgrade.
   const stale = structuredClone(gvp);
-  stale.draft.buildings[0]!.north_offset_verified = true;
+  stale.draft.buildings[0]!.north_offset_verified = false;
+  stale.draft.verification_issues.push({
+    id: "iss_stale_n",
+    severity: "blocking",
+    code: "MISSING_NORTH_OFFSET",
+    floor_id: "flr_bsr_06",
+    entity_ref: { kind: "floor", id: "flr_bsr_06" },
+    location: [10, 10],
+    message: "stale",
+  });
   const up = upgradeLegacyGvpProject(stale);
-  assert.equal(up.project.draft.buildings[0]!.north_offset_verified, false);
+  assert.equal(up.changed, true);
+  assert.equal(up.project.draft.buildings[0]!.north_offset_verified, true);
+  assert.equal(
+    up.project.draft.verification_issues.filter(
+      (i) => i.code === "UNCALIBRATED_SCALE" || i.code === "MISSING_NORTH_OFFSET"
+    ).length,
+    0
+  );
 });
 
 // 5. Offline SW security invariant

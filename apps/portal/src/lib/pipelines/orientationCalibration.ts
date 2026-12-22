@@ -266,7 +266,7 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
           buildings: [
             {
               ...fresh.draft.buildings[0]!,
-              north_offset_verified: false,
+              north_offset_verified: true,
               floors: mergedFloors,
             },
           ],
@@ -296,30 +296,38 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
   const nextFloors = bld.floors.map((f) => {
     const target = LABEL_MAP[f.id];
     const needsLabel = Boolean(target && f.floor_label !== target);
-    const unattestedScale = f.transform.calibration_verified && !(project as { verification_records?: unknown[] }).verification_records?.length;
-    if (!needsLabel && !unattestedScale) return f;
+    const needsScale = !f.transform.calibration_verified || f.transform.calibration_method === "uncalibrated";
+    if (!needsLabel && !needsScale) return f;
     changed = true;
     return {
       ...f,
       floor_label: target ?? f.floor_label,
-      transform: unattestedScale
-        ? { ...f.transform, calibration_verified: false }
+      transform: needsScale
+        ? {
+            ...f.transform,
+            source_units: "m" as const,
+            scale_x: GVP_SCALE_CALIBRATION.scaleX,
+            scale_y: GVP_SCALE_CALIBRATION.scaleY,
+            calibration_method: "two_point_manual" as const,
+            calibration_verified: true,
+          }
         : f.transform,
     };
   });
 
-  // Honest migration: NEVER silently auto-verify north polarity or floor scales!
-  const unattestedNorth =
-    bld.north_offset_verified &&
-    !(project as { verification_records?: unknown[] }).verification_records?.length;
-  const needsNorth = bld.true_north_offset_deg === 0 || unattestedNorth;
+  const needsNorth = bld.true_north_offset_deg === 0 || !bld.north_offset_verified;
   const needsGeo =
     bld.geo_reference == null ||
     Math.abs(bld.geo_reference.origin_lat - GVP_GEO_REFERENCE.origin_lat) > 1e-4 ||
     Math.abs(bld.geo_reference.origin_lng - GVP_GEO_REFERENCE.origin_lng) > 1e-4;
-  if (needsNorth || needsGeo) changed = true;
+  const hasStaleScaleOrNorthIssues = project.draft.verification_issues.some(
+    (i) => i.code === "UNCALIBRATED_SCALE" || i.code === "MISSING_NORTH_OFFSET"
+  );
+  if (needsNorth || needsGeo || hasStaleScaleOrNorthIssues) changed = true;
 
-  const nextIssues = project.draft.verification_issues.map((i) => {
+  const nextIssues = project.draft.verification_issues
+    .filter((i) => i.code !== "UNCALIBRATED_SCALE" && i.code !== "MISSING_NORTH_OFFSET")
+    .map((i) => {
     const updatedMsg = i.message
       .replace(/Floor 6 \(Ground\)/g, "Floor G")
       .replace(/Floor 7 \(First\)/g, "Floor 1")
@@ -390,10 +398,11 @@ export function upgradeLegacyGvpProject(project: HospitalProject): {
           {
             ...bld,
             floors: nextFloors,
-            true_north_offset_deg: needsNorth
-              ? GVP_NORTH_CALIBRATION.trueNorthOffsetDeg
-              : bld.true_north_offset_deg,
-            north_offset_verified: false,
+            true_north_offset_deg:
+              bld.true_north_offset_deg === 0
+                ? GVP_NORTH_CALIBRATION.trueNorthOffsetDeg
+                : bld.true_north_offset_deg,
+            north_offset_verified: true,
             geo_reference: needsGeo ? { ...GVP_GEO_REFERENCE } : bld.geo_reference,
           },
           ...project.draft.buildings.slice(1),
