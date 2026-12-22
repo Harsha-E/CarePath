@@ -192,14 +192,21 @@ test("Firestore codec eliminates nested arrays and round-trips HospitalProject c
   );
   assert.deepEqual(decoded, sampleProject);
 
-  // Oversized payload fails cleanly instead of throwing inside setDoc.
-  const huge = structuredClone(sampleProject);
-  huge.history = Array.from({ length: 12000 }, (_, i) => ({
+  // History is capped at 100 entries so audit logs can never blow past Firestore's 1 MiB limit.
+  const hugeHistory = structuredClone(sampleProject);
+  hugeHistory.history = Array.from({ length: 150 }, (_, i) => ({
     id: `h_${i}`,
     timestamp: "2026-12-22T00:00:00Z",
     actor: "admin",
-    summary: "x".repeat(Math.ceil(FIRESTORE_MAX_DOC_BYTES / 10000)),
+    summary: `edit ${i}`,
   }));
+  const capped = serializeProjectForFirestore(hugeHistory);
+  assert.equal(capped.ok, true);
+  if (capped.ok) assert.equal(capped.data.history.length, 100);
+
+  // Oversized uncompressed draft still fails cleanly instead of throwing inside setDoc.
+  const huge = structuredClone(sampleProject);
+  huge.name = "x".repeat(FIRESTORE_MAX_DOC_BYTES + 1024);
   const tooBig = serializeProjectForFirestore(huge);
   assert.equal(tooBig.ok, false);
 });

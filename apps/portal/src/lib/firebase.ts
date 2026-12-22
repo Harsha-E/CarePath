@@ -27,8 +27,8 @@ import {
 } from "firebase/firestore";
 import type { AuthUser, HospitalProject } from "./types.ts";
 import {
-  deserializeProjectFromFirestore,
-  serializeProjectForFirestore,
+  deserializeProjectFromFirestoreAsync,
+  serializeProjectForFirestoreAsync,
 } from "./firestoreCodec.ts";
 
 export const firebaseConfig = {
@@ -159,12 +159,12 @@ export async function loadTenantProjectsFromFirestore(
   try {
     const colRef = collection(firebaseDb, "tenants", tenantId, "projects");
     const snap = await getDocs(colRef);
-    return {
-      ok: true,
-      projects: snap.docs.map((d) =>
-        deserializeProjectFromFirestore(d.data() as Record<string, unknown>)
-      ),
-    };
+    const projects = await Promise.all(
+      snap.docs.map((d) =>
+        deserializeProjectFromFirestoreAsync(d.data() as Record<string, unknown>)
+      )
+    );
+    return { ok: true, projects };
   } catch (err) {
     return {
       ok: false,
@@ -177,10 +177,10 @@ export async function saveProjectToFirestore(
   project: HospitalProject
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const encoded = serializeProjectForFirestore(project);
+    const encoded = await serializeProjectForFirestoreAsync(project);
     if (!encoded.ok) return encoded;
     const ref = doc(firebaseDb, "tenants", project.tenant_id, "projects", project.id);
-    await setDoc(ref, encoded.data, { merge: true });
+    await setDoc(ref, encoded.data, { merge: false });
     return { ok: true };
   } catch (err) {
     return {
