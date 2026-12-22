@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLenis } from "../lib/useLenis.ts";
 import { registerWithFirebase, signInWithFirebase } from "../lib/firebase.ts";
 import type { AuthUser } from "../lib/types.ts";
 
@@ -7,11 +8,13 @@ interface Props {
 }
 
 export function AuthScreen({ onAuthenticate }: Props) {
+  useLenis();
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [name, setName] = useState("Dr. Lakshmi Prasad");
-  const [hospital, setHospital] = useState("King George Hospital, Vizag");
-  const [email, setEmail] = useState("admin@gmail.com");
-  const [password, setPassword] = useState("demo-password");
+  const [hasSwitched, setHasSwitched] = useState(false);
+  const [name, setName] = useState("");
+  const [hospital, setHospital] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -121,7 +124,7 @@ export function AuthScreen({ onAuthenticate }: Props) {
         <div className="auth-card">
           <div className="auth-seg" role="tablist" aria-label="Authentication mode">
             <div
-              className={`auth-seg-thumb ${isRegister ? "is-right" : ""}`}
+              className={`auth-seg-thumb ${isRegister ? "is-right" : ""} ${hasSwitched ? "animate" : ""}`}
               aria-hidden="true"
             />
             <button
@@ -131,6 +134,7 @@ export function AuthScreen({ onAuthenticate }: Props) {
               className={`auth-seg-btn ${!isRegister ? "active" : ""}`}
               onClick={() => {
                 setError(null);
+                setHasSwitched(true);
                 setMode("login");
               }}
             >
@@ -143,6 +147,7 @@ export function AuthScreen({ onAuthenticate }: Props) {
               className={`auth-seg-btn ${isRegister ? "active" : ""}`}
               onClick={() => {
                 setError(null);
+                setHasSwitched(true);
                 setMode("register");
               }}
             >
@@ -160,7 +165,7 @@ export function AuthScreen({ onAuthenticate }: Props) {
                   <input
                     className="input"
                     value={name}
-                    placeholder="Dr. Lakshmi Prasad"
+                    placeholder="Full name"
                     onChange={(e) => setName(e.target.value)}
                     required={isRegister}
                     tabIndex={isRegister ? 0 : -1}
