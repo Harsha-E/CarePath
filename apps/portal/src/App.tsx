@@ -207,11 +207,17 @@ export function App() {
   const lastSyncedProjectsRef = useRef<Map<string, HospitalProject>>(new Map());
   const skipNextPersistRef = useRef(false);
 
+  const isGvpAccount = (u: AuthUser | null) =>
+    Boolean(u && u.email.trim().toLowerCase() === "gvp@gmail.com");
+
   // Load tenant projects on login (Firestore first, localStorage fallback — NO mock/demo auto-seeding).
   useEffect(() => {
     if (!user) return;
     let active = true;
-    const localRaw = loadStoredProjects(user.tenant_id);
+    const allowGvp = isGvpAccount(user);
+    const localRaw = loadStoredProjects(user.tenant_id).filter(
+      (p) => allowGvp || (p.id !== "fac_bsr_block" && p.id !== "proj_bsr_block")
+    );
     const localStored = localRaw.map((p) => upgradeLegacyGvpProject(p).project);
     skipNextPersistRef.current = true;
     lastSyncedProjectsRef.current = new Map(localStored.map((p) => [p.id, p]));
@@ -226,14 +232,17 @@ export function App() {
       }
       setSyncError(null);
       let anyUpgraded = false;
-      const upgraded = res.projects.map((p) => {
+      const scoped = res.projects.filter(
+        (p) => allowGvp || (p.id !== "fac_bsr_block" && p.id !== "proj_bsr_block")
+      );
+      const upgraded = scoped.map((p) => {
         const u = upgradeLegacyGvpProject(p);
         if (u.changed) anyUpgraded = true;
         return u.project;
       });
       skipNextPersistRef.current = !anyUpgraded;
       lastSyncedProjectsRef.current = new Map(
-        res.projects.map((p) => [p.id, p])
+        scoped.map((p) => [p.id, p])
       );
       setProjects(upgraded);
       setActiveProjectId((prev) =>
@@ -1302,6 +1311,7 @@ export function App() {
                 {blockingCount > 0 ? `${blockingCount} blocking issue(s)` : "Publish gate ready"}
               </span>
             )}
+            {isGvpAccount(user) && (
             <button
               type="button"
               className="btn btn-sm"
@@ -1333,6 +1343,7 @@ export function App() {
             >
               <Layers size={14} /> College Building (3 Floors)
             </button>
+            )}
             <button className="btn btn-primary btn-sm" onClick={() => setShowNewProj(true)}>
               <Plus size={14} /> New Project
             </button>
@@ -2537,6 +2548,7 @@ export function App() {
       {cameraNavOpen && activeProject && computedRoute?.found && (
         <CameraNavOverlay
           route={computedRoute}
+          destinationLabel={computedRoute.nodes[computedRoute.nodes.length - 1]?.label ?? "Destination"}
           trueNorthOffsetDeg={activeProject.draft.buildings[0]?.true_north_offset_deg ?? 0}
           northOffsetVerified={activeProject.draft.buildings[0]?.north_offset_verified ?? false}
           onClose={() => setCameraNavOpen(false)}
