@@ -177,6 +177,10 @@ body {
   text-transform: uppercase;
 }
 
+.triad-unit {
+  text-transform: none;
+}
+
 .triad-val {
   font-size: 15px;
   font-weight: 600;

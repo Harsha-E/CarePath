@@ -370,8 +370,8 @@ export function LiveTrackingScreen({
           </button>
         </div>
         <p className="muted" style={{ marginBottom: 10 }}>
-          Manual initialization does not verify physical location. QR anchor
-          initialization arrives in Phase 5.
+          Manual initialization does not verify physical location. Use the QR
+          tab for anchor-based relocalization.
         </p>
 
         <div className="form-grid">

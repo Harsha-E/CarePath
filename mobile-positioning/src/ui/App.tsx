@@ -41,7 +41,7 @@ export function App() {
         <div>
           <h1 className="app-title">CarePath Mobile Positioning</h1>
           <p className="app-subtitle">
-            Phase 5 · QR Relocalization &amp; Position Correction
+            Phase 6 · Positioning Module &amp; Integration Ready
           </p>
         </div>
         <span className="badge">Contract v1.0.0</span>
@@ -54,9 +54,9 @@ export function App() {
         </div>
       ) : (
         <div className="banner">
-          Phase 5 active: sensors, steps, heading, 2D PDR &amp; QR anchor
-          relocalization (mock_fixture mode). Phase 6 platform integration is
-          next.
+          Phase 6 complete: sensors, steps, heading, 2D PDR, QR relocalization
+          (mock_fixture mode) &amp; PositioningAdapter. Phase 7 real-device
+          validation pending.
         </div>
       )}
 

@@ -54,15 +54,21 @@ function Vec3Triad({ vec, unit }: { vec: Vec3 | null; unit: string }) {
   return (
     <div className="triad">
       <div className="triad-cell">
-        <div className="triad-axis">X ({unit})</div>
+        <div className="triad-axis">
+          X <span className="triad-unit">({unit})</span>
+        </div>
         <div className="triad-val">{vec ? fmt(vec.x, 2) : "—"}</div>
       </div>
       <div className="triad-cell">
-        <div className="triad-axis">Y ({unit})</div>
+        <div className="triad-axis">
+          Y <span className="triad-unit">({unit})</span>
+        </div>
         <div className="triad-val">{vec ? fmt(vec.y, 2) : "—"}</div>
       </div>
       <div className="triad-cell">
-        <div className="triad-axis">Z ({unit})</div>
+        <div className="triad-axis">
+          Z <span className="triad-unit">({unit})</span>
+        </div>
         <div className="triad-val">{vec ? fmt(vec.z, 2) : "—"}</div>
       </div>
     </div>
