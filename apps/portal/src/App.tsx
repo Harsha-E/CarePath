@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Box,
+  Camera,
   CheckCircle2,
+  ChevronDown,
   Compass,
   Download,
   FileUp,
@@ -10,6 +12,8 @@ import {
   LayoutDashboard,
   LogOut,
   Map as MapIcon,
+  Maximize2,
+  Minimize2,
   Plus,
   RefreshCw,
   Rocket,
@@ -24,6 +28,18 @@ import {
   createCollegeBuildingProject,
   getProvenanceTier,
 } from "./lib/collegeBuilding.ts";
+import {
+  GVP_NORTH_CALIBRATION,
+  applyNorthOrientationToProject,
+  calibrateFloorScale,
+  upgradeLegacyGvpProject,
+} from "./lib/pipelines/orientationCalibration.ts";
+import { computeStairCoreAlignment } from "./lib/pipelines/stairAlignment.ts";
+import {
+  getMissingGvpFloors,
+  restoreGvpFloorFromVault,
+} from "./lib/pipelines/floorAssetVault.ts";
+import { CameraNavOverlay } from "./components/CameraNavOverlay.tsx";
 import {
   loadTenantProjectsFromFirestore,
   resolveAuthenticatedProfile,
@@ -99,6 +115,24 @@ export function App() {
   const [presentationMode, setPresentationMode] = useState<PresentationMode>("cutaway_multi");
   const [explodeFactor, setExplodeFactor] = useState<number>(0.65);
   const [quality, setQuality] = useState<QualityPreset>("balanced");
+  const [viewerFullscreen, setViewerFullscreen] = useState<boolean>(false);
+  const [layersMenuOpen, setLayersMenuOpen] = useState<boolean>(false);
+  const [cameraNavOpen, setCameraNavOpen] = useState<boolean>(false);
+  const [calibFloorId, setCalibFloorId] = useState<string>("");
+  const [calibMeasuredM, setCalibMeasuredM] = useState<string>("3.0");
+  const [calibBlueprintUnits, setCalibBlueprintUnits] = useState<string>("2.0");
+  const viewerFrameRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setViewerFullscreen(false);
+        setLayersMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const [layers, setLayers] = useState<LayerVisibility>({
     walls: true,
     windows: true,
@@ -175,7 +209,8 @@ export function App() {
   useEffect(() => {
     if (!user) return;
     let active = true;
-    const localStored = loadStoredProjects(user.tenant_id);
+    const localRaw = loadStoredProjects(user.tenant_id);
+    const localStored = localRaw.map((p) => upgradeLegacyGvpProject(p).project);
     skipNextPersistRef.current = true;
     lastSyncedProjectsRef.current = new Map(localStored.map((p) => [p.id, p]));
     setProjects(localStored);
@@ -188,13 +223,21 @@ export function App() {
         return;
       }
       setSyncError(null);
-      skipNextPersistRef.current = true;
-      lastSyncedProjectsRef.current = new Map(res.projects.map((p) => [p.id, p]));
-      setProjects(res.projects);
-      setActiveProjectId((prev) =>
-        prev && res.projects.some((p) => p.id === prev) ? prev : res.projects[0]?.id ?? null
+      let anyUpgraded = false;
+      const upgraded = res.projects.map((p) => {
+        const u = upgradeLegacyGvpProject(p);
+        if (u.changed) anyUpgraded = true;
+        return u.project;
+      });
+      skipNextPersistRef.current = !anyUpgraded;
+      lastSyncedProjectsRef.current = new Map(
+        res.projects.map((p) => [p.id, p])
       );
-      saveStoredProjects(user.tenant_id, res.projects);
+      setProjects(upgraded);
+      setActiveProjectId((prev) =>
+        prev && upgraded.some((p) => p.id === prev) ? prev : upgraded[0]?.id ?? null
+      );
+      saveStoredProjects(user.tenant_id, upgraded);
     });
 
     return () => {
@@ -348,20 +391,27 @@ export function App() {
     if (!activeProject || !user) return;
     updateActiveProject((p) => {
       const bld = p.draft.buildings[0];
+      const sortedFloors = [...bld.floors].sort((a, b) => a.elevation_m - b.elevation_m);
+      const topFloor = sortedFloors[sortedFloors.length - 1];
       const nextIdx = bld.floors.reduce((m, f) => Math.max(m, f.floor_index), -1) + 1;
+      const defaultStep = topFloor?.floor_to_floor_height_m || 3.6;
+      const nextElevation = topFloor ? Number((topFloor.elevation_m + defaultStep).toFixed(2)) : 0;
+      const label = nextIdx === 0 ? "G" : String(nextIdx);
       const flrId = `flr_${p.id.slice(4)}_${String(nextIdx).padStart(2, "0")}`;
       const newFloor = {
         id: flrId,
         floor_index: nextIdx,
-        floor_label: String(nextIdx),
-        elevation_m: nextIdx * 4.0,
-        floor_to_floor_height_m: 4.0,
-        bounds_m: { min_x: 0, min_y: 0, max_x: 24, max_y: 14 },
+        floor_label: label,
+        elevation_m: nextElevation,
+        floor_to_floor_height_m: defaultStep,
+        bounds_m: topFloor
+          ? { ...topFloor.bounds_m }
+          : { min_x: 0, min_y: 0, max_x: 24, max_y: 14 },
         transform: {
           source_units: "unknown" as const,
           scale_x: 1,
           scale_y: 1,
-          rotation_deg: 0,
+          rotation_deg: bld.true_north_offset_deg || 0,
           translate_x: 0,
           translate_y: 0,
           calibration_method: "uncalibrated" as const,
@@ -380,7 +430,90 @@ export function App() {
           buildings: [{ ...bld, floors: [...bld.floors, newFloor] }, ...p.draft.buildings.slice(1)],
         },
         history: [
-          { id: `h_${Date.now()}`, timestamp: new Date().toISOString(), actor: user.name, summary: `Added floor ${newFloor.floor_label}.` },
+          {
+            id: `h_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            actor: user.name,
+            summary: `Added Floor ${newFloor.floor_label} at auto-calculated elevation ${nextElevation.toFixed(1)} m.`,
+          },
+          ...p.history,
+        ],
+      };
+    });
+  };
+
+  const handleUpdateFloorElevation = (floorId: string, elevationM: number) => {
+    if (!activeProject || Number.isNaN(elevationM)) return;
+    updateActiveProject((p) => {
+      const bld = p.draft.buildings[0];
+      const floors = bld.floors.map((f) =>
+        f.id === floorId ? { ...f, elevation_m: Number(elevationM.toFixed(2)) } : f
+      );
+      const navNodes = p.nav_graph_draft.nodes.map((n) =>
+        n.floor_id === floorId ? { ...n, z_m: Number(elevationM.toFixed(2)) } : n
+      );
+      const qrAnchors = p.qr_anchors_draft.anchors.map((a) =>
+        a.floor_id === floorId
+          ? { ...a, position: { ...a.position, z_m: Number(elevationM.toFixed(2)) } }
+          : a
+      );
+      return {
+        ...p,
+        updated_at: new Date().toISOString(),
+        draft: {
+          ...p.draft,
+          buildings: [{ ...bld, floors }, ...p.draft.buildings.slice(1)],
+        },
+        nav_graph_draft: { ...p.nav_graph_draft, nodes: navNodes },
+        qr_anchors_draft: { ...p.qr_anchors_draft, anchors: qrAnchors },
+      };
+    });
+  };
+
+  const handleRegenerateQrAnchors = () => {
+    if (!activeProject || !user) return;
+    updateActiveProject((p) => {
+      const bld = p.draft.buildings[0];
+      const anchors = bld.floors.map((f, idx) => {
+        const floorNode =
+          p.nav_graph_draft.nodes.find((n) => n.floor_id === f.id && n.kind === "entrance") ??
+          p.nav_graph_draft.nodes.find((n) => n.floor_id === f.id);
+        const cx = floorNode?.x ?? Number(((f.bounds_m.min_x + f.bounds_m.max_x) / 2).toFixed(2));
+        const cy = floorNode?.y ?? Number(((f.bounds_m.min_y + f.bounds_m.max_y) / 2).toFixed(2));
+        const tag = f.floor_label.replace(/[^a-zA-Z0-9]/g, "").toUpperCase() || String(idx);
+        const shortCode = `${p.id.slice(4, 7).toUpperCase()}-${tag}-QR`;
+        const qraId = `qra_${p.id.slice(4)}_${tag.toLowerCase()}`;
+        return {
+          id: qraId,
+          short_code: shortCode,
+          building_id: bld.id,
+          floor_id: f.id,
+          nav_node_id: floorNode?.id ?? `nd_${f.id}_spine`,
+          position: { x: cx, y: cy, z_m: f.elevation_m },
+          mount_height_m: 1.4,
+          facing_heading_deg: 0,
+          qr_url: `${window.location.origin}/?visit=1&fac=${encodeURIComponent(p.id)}&anchor=${encodeURIComponent(shortCode)}`,
+          qr_payload: { v: 1 as const, fac: p.id, ver: p.draft.version_id, qra: qraId },
+          verified: false,
+          last_verified_at: null,
+        };
+      });
+      return {
+        ...p,
+        updated_at: new Date().toISOString(),
+        qr_anchors_draft: {
+          schema_version: p.qr_anchors_draft.schema_version,
+          facility_id: p.id,
+          version_id: p.draft.version_id,
+          anchors,
+        },
+        history: [
+          {
+            id: `h_${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            actor: user.name,
+            summary: `Regenerated ${anchors.length} project-linked QR anchor(s) for ${p.name} (draft, pending physical scan).`,
+          },
           ...p.history,
         ],
       };
@@ -700,31 +833,76 @@ export function App() {
     }
   };
 
-  const handleToggleSpaceVerified = (floorId: string, spaceId: string) => {
+  const handleUpdateSpace = (
+    floorId: string,
+    spaceId: string,
+    patch: {
+      name?: string;
+      wheelchair_accessible?: boolean;
+      stretcher_accessible?: boolean;
+      verified?: boolean;
+    }
+  ) => {
     if (!activeProject || !user) return;
     updateActiveProject((p) => {
       const floors = p.draft.buildings[0].floors.map((f) => {
         if (f.id !== floorId) return f;
+        const targetSpace = f.spaces.find((s) => s.id === spaceId);
+        const openings =
+          patch.wheelchair_accessible !== undefined ||
+          patch.stretcher_accessible !== undefined ||
+          patch.verified !== undefined
+            ? f.openings.map((opn) =>
+                opn.connects_space_ids.includes(spaceId) || (targetSpace && opn.id.includes(spaceId))
+                  ? {
+                      ...opn,
+                      accessibility: {
+                        wheelchair_accessible:
+                          patch.wheelchair_accessible ?? opn.accessibility.wheelchair_accessible,
+                        stretcher_accessible:
+                          patch.stretcher_accessible ?? opn.accessibility.stretcher_accessible,
+                        verified: patch.verified ?? opn.accessibility.verified,
+                      },
+                    }
+                  : opn
+              )
+            : f.openings;
         return {
           ...f,
+          openings,
           spaces: f.spaces.map((s) =>
             s.id === spaceId
               ? {
                   ...s,
+                  name: patch.name !== undefined ? patch.name : s.name,
                   accessibility: {
-                    wheelchair_accessible: !s.accessibility.verified || !s.accessibility.wheelchair_accessible,
-                    stretcher_accessible: !s.accessibility.verified || !s.accessibility.stretcher_accessible,
-                    verified: true,
+                    wheelchair_accessible:
+                      patch.wheelchair_accessible ?? s.accessibility.wheelchair_accessible,
+                    stretcher_accessible:
+                      patch.stretcher_accessible ?? s.accessibility.stretcher_accessible,
+                    verified: patch.verified ?? s.accessibility.verified,
                   },
-                  provenance: { ...s.provenance, status: "verified" as const },
+                  provenance:
+                    patch.verified !== undefined
+                      ? { ...s.provenance, status: patch.verified ? ("verified" as const) : ("unverified" as const) }
+                      : s.provenance,
                 }
               : s
           ),
         };
       });
-      const remaining = p.draft.verification_issues.filter(
-        (i) => !(i.entity_ref.kind === "space" && i.entity_ref.id === spaceId)
-      );
+      const updatedNodes =
+        patch.verified !== undefined
+          ? p.nav_graph_draft.nodes.map((n) =>
+              n.space_id === spaceId ? { ...n, verified: patch.verified! } : n
+            )
+          : p.nav_graph_draft.nodes;
+      const remaining =
+        patch.verified === true
+          ? p.draft.verification_issues.filter(
+              (i) => !(i.entity_ref.kind === "space" && i.entity_ref.id === spaceId)
+            )
+          : p.draft.verification_issues;
       return {
         ...p,
         updated_at: new Date().toISOString(),
@@ -733,11 +911,22 @@ export function App() {
           buildings: [{ ...p.draft.buildings[0], floors }, ...p.draft.buildings.slice(1)],
           verification_issues: remaining,
         },
-        history: [
-          { id: `h_${Date.now()}`, timestamp: new Date().toISOString(), actor: user.name, summary: `Verified accessibility for ${spaceId}.` },
-          ...p.history,
-        ],
+        nav_graph_draft: { ...p.nav_graph_draft, nodes: updatedNodes },
       };
+    });
+  };
+
+  const handleToggleSpaceVerified = (floorId: string, spaceId: string) => {
+    if (!activeProject) return;
+    const sp = activeProject.draft.buildings[0].floors
+      .find((f) => f.id === floorId)
+      ?.spaces.find((s) => s.id === spaceId);
+    if (!sp) return;
+    const nextVerified = !sp.accessibility.verified;
+    handleUpdateSpace(floorId, spaceId, {
+      verified: nextVerified,
+      wheelchair_accessible: nextVerified ? true : sp.accessibility.wheelchair_accessible,
+      stretcher_accessible: nextVerified ? true : sp.accessibility.stretcher_accessible,
     });
   };
 
@@ -1039,6 +1228,26 @@ export function App() {
                     ))}
                   </tbody>
                 </table>
+                {getMissingGvpFloors(activeProject).length > 0 && (
+                  <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)", display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                    <span style={{ fontSize: 12, color: "var(--text-subtle)", fontWeight: 600 }}>
+                      Saved Blueprint Vault:
+                    </span>
+                    {getMissingGvpFloors(activeProject).map((asset) => (
+                      <button
+                        key={asset.floorId}
+                        type="button"
+                        className="btn btn-sm"
+                        title={asset.assetPath}
+                        onClick={() =>
+                          updateActiveProject((p) => restoreGvpFloorFromVault(p, asset.floorId, user.name))
+                        }
+                      >
+                        <RotateCcw size={13} /> Restore Floor {asset.floorLabel} ({asset.series})
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="card">
@@ -1117,7 +1326,18 @@ export function App() {
                     {allFloors.map((f) => (
                       <tr key={f.id}>
                         <td><strong>Floor {f.floor_label}</strong><div className="mono" style={{ fontSize: 10.5, color: "var(--text-subtle)" }}>{f.id}</div></td>
-                        <td className="mono">{f.elevation_m.toFixed(1)} m</td>
+                        <td>
+                          <input
+                            type="number"
+                            step="0.1"
+                            className="input mono"
+                            style={{ width: 88, height: 30, padding: "2px 8px", fontSize: 12 }}
+                            value={f.elevation_m}
+                            onChange={(e) => handleUpdateFloorElevation(f.id, Number(e.target.value))}
+                            title="Editable floor elevation in meters (auto-calculated when adding floors)"
+                          />{" "}
+                          <span style={{ fontSize: 11.5, color: "var(--text-subtle)" }}>m</span>
+                        </td>
                         <td>{f.walls.length}</td>
                         <td>{f.spaces.length}</td>
                         <td style={{ textAlign: "right" }}>
@@ -1135,6 +1355,26 @@ export function App() {
                     ))}
                   </tbody>
                 </table>
+                {getMissingGvpFloors(activeProject).length > 0 && (
+                  <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)", display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                    <span style={{ fontSize: 12, color: "var(--text-subtle)", fontWeight: 600 }}>
+                      Saved Blueprint Vault:
+                    </span>
+                    {getMissingGvpFloors(activeProject).map((asset) => (
+                      <button
+                        key={asset.floorId}
+                        type="button"
+                        className="btn btn-sm"
+                        title={asset.assetPath}
+                        onClick={() =>
+                          updateActiveProject((p) => restoreGvpFloorFromVault(p, asset.floorId, user.name))
+                        }
+                      >
+                        <RotateCcw size={13} /> Restore Floor {asset.floorLabel} ({asset.series})
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1215,7 +1455,10 @@ export function App() {
           {/* 2D EDITOR & QA */}
           {route === "editor" && activeProject && editorFloor && (
             <div className="workspace-split">
-              <div className="canvas-frame">
+              <div
+                ref={viewerFrameRef}
+                className={`canvas-frame ${viewerFullscreen ? "viewer-fullscreen" : ""}`}
+              >
                 <div className="canvas-toolbar">
                   <div className="toolbar-group">
                     <Layers size={14} color="#475569" />
@@ -1245,14 +1488,57 @@ export function App() {
                 <div>
                   <h4 style={{ margin: "0 0 8px" }}>Selected Space</h4>
                   {selectedSpace ? (
-                    <div style={{ fontSize: 12.5 }}>
-                      <div style={{ fontWeight: 600 }}>{selectedSpace.name}</div>
-                      <div className="mono" style={{ color: "var(--text-subtle)", marginBottom: 8 }}>{selectedSpace.id} · {selectedSpace.type}</div>
-                      <div style={{ marginBottom: 8 }}>
+                    <div style={{ fontSize: 12.5, display: "flex", flexDirection: "column", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <span className="mono" style={{ fontSize: 11, color: "var(--text-subtle)" }}>
+                          {selectedSpace.id} · {selectedSpace.type}
+                        </span>
+                        <span className={`pill ${selectedSpace.accessibility.verified ? "pill-success" : "pill-warning"}`} style={{ fontSize: 10 }}>
+                          {getProvenanceTier(selectedSpace.provenance)}
+                        </span>
+                      </div>
+                      <label className="field" style={{ margin: 0 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-subtle)" }}>Space Name</span>
+                        <input
+                          className="input"
+                          style={{ height: 32, fontSize: 12.5 }}
+                          value={selectedSpace.name}
+                          onChange={(e) => handleUpdateSpace(editorFloor.id, selectedSpace.id, { name: e.target.value })}
+                        />
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedSpace.accessibility.wheelchair_accessible}
+                          onChange={(e) =>
+                            handleUpdateSpace(editorFloor.id, selectedSpace.id, {
+                              wheelchair_accessible: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>Wheelchair accessible</span>
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedSpace.accessibility.stretcher_accessible}
+                          onChange={(e) =>
+                            handleUpdateSpace(editorFloor.id, selectedSpace.id, {
+                              stretcher_accessible: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>Stretcher accessible</span>
+                      </label>
+                      <div style={{ fontSize: 11.5, color: "var(--text-subtle)" }}>
                         Wheelchair: <strong>{selectedSpace.accessibility.wheelchair_accessible ? "Yes" : "No"}</strong> · Verified: <strong>{selectedSpace.accessibility.verified ? "Yes" : "No"}</strong>
                       </div>
-                      <button className="btn btn-primary btn-sm" onClick={() => handleToggleSpaceVerified(editorFloor.id, selectedSpace.id)}>
-                        <CheckCircle2 size={14} /> Mark Accessible &amp; Verified
+                      <button
+                        className={`btn btn-sm ${selectedSpace.accessibility.verified ? "" : "btn-primary"}`}
+                        onClick={() => handleToggleSpaceVerified(editorFloor.id, selectedSpace.id)}
+                      >
+                        <CheckCircle2 size={14} />{" "}
+                        {selectedSpace.accessibility.verified ? "Mark Unverified" : "Mark Accessible & Verified"}
                       </button>
                     </div>
                   ) : (
@@ -1290,7 +1576,10 @@ export function App() {
           {/* 2.5D VIEWER */}
           {route === "viewer" && activeProject && (
             <div className="workspace-split">
-              <div className="canvas-frame">
+              <div
+                ref={viewerFrameRef}
+                className={`canvas-frame ${viewerFullscreen ? "viewer-fullscreen" : ""}`}
+              >
                 <div className="canvas-toolbar">
                   <div className="toolbar-group">
                     <button className={`btn btn-sm ${activeFloorId === "all" ? "btn-primary" : ""}`} onClick={() => setActiveFloorId("all")}>
@@ -1380,25 +1669,60 @@ export function App() {
                   </div>
                 </div>
                 <div className="canvas-layer-bar">
-                  {(
-                    [
-                      ["walls", "Walls"],
-                      ["windows", "Windows"],
-                      ["openings", "Doors"],
-                      ["furniture", "Furniture"],
-                      ["labels", "Labels"],
-                      ["navOverlay", "Nav"],
-                    ] as const
-                  ).map(([key, label]) => (
+                  <div className="layer-dropdown">
                     <button
-                      key={key}
-                      className={`btn btn-sm ${layers[key] ? "btn-primary" : ""}`}
-                      style={{ padding: "3px 10px", fontSize: 11.5 }}
-                      onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setLayersMenuOpen((v) => !v)}
                     >
-                      {label}
+                      <Layers size={13} />
+                      Layers ({Object.values(layers).filter(Boolean).length}/6)
+                      <ChevronDown size={13} />
                     </button>
-                  ))}
+                    {layersMenuOpen && (
+                      <div className="layer-dropdown-menu" onMouseLeave={() => setLayersMenuOpen(false)}>
+                        {(
+                          [
+                            ["walls", "Walls"],
+                            ["windows", "Windows"],
+                            ["openings", "Doors"],
+                            ["furniture", "Furniture"],
+                            ["labels", "Labels"],
+                            ["navOverlay", "Nav"],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <label key={key} className="layer-check-item">
+                            <input
+                              type="checkbox"
+                              checked={layers[key]}
+                              onChange={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const next = !viewerFullscreen;
+                      setViewerFullscreen(next);
+                      if (next && viewerFrameRef.current?.requestFullscreen) {
+                        void viewerFrameRef.current.requestFullscreen().catch(() => {});
+                      } else if (!next && document.fullscreenElement) {
+                        void document.exitFullscreen().catch(() => {});
+                      }
+                    }}
+                    title={viewerFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen 2.5D view"}
+                  >
+                    {viewerFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                    {viewerFullscreen ? "Exit" : "Fullscreen"}
+                  </button>
+                  <span style={{ fontSize: 11, color: "var(--text-subtle)", whiteSpace: "nowrap" }}>
+                    Hold mid-wheel to pan
+                  </span>
                   <span style={{ marginLeft: "auto", color: "var(--text-subtle)", whiteSpace: "nowrap" }}>
                     {sceneReport.assets.length} asset(s) · {sceneReport.issues.filter((i) => i.severity === "error").length} err · {sceneReport.issues.filter((i) => i.severity === "warning").length} warn · {sceneReport.issues.filter((i) => i.kind === "review").length} review
                   </span>
@@ -1521,6 +1845,15 @@ export function App() {
                           <div style={{ fontWeight: 700, marginBottom: 2 }}>PREVIEW — NOT PHYSICALLY VERIFIED</div>
                         )}
                         <strong>{computedRoute.totalDistanceM.toFixed(1)} m</strong> (approx) · ~{Math.round(computedRoute.totalTimeS)} s · {computedRoute.floorChanges} floor change(s) · {computedRoute.stepFree ? "Step-free" : "Uses stairs"}
+                        <div style={{ marginTop: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => setCameraNavOpen(true)}
+                          >
+                            <Camera size={14} /> Start Camera Arrow Nav
+                          </button>
+                        </div>
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         {computedRoute.steps.map((st, idx) => (
@@ -1535,20 +1868,151 @@ export function App() {
                       </div>
                     </>
                   ) : (
-                    <div className="notice notice-danger">No route found matching the selected accessibility &amp; verification constraints.</div>
+                    <div className="notice notice-danger" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div>
+                        No route found matching the selected accessibility &amp; verification constraints.
+                      </div>
+                      <div style={{ fontSize: 11.5 }}>
+                        {stepFreeOnly && "Step-free mode requires elevators/ramps. "}
+                        {!allowUnverifiedPreview && "Draft/unverified edges are currently hidden."}
+                      </div>
+                      {(stepFreeOnly || !allowUnverifiedPreview) && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ alignSelf: "flex-start" }}
+                          onClick={() => {
+                            setStepFreeOnly(false);
+                            setAllowUnverifiedPreview(true);
+                          }}
+                        >
+                          Show Unverified Draft Route
+                        </button>
+                      )}
+                    </div>
                   )
                 ) : (
                   <div className="notice notice-info">Choose two different nodes to compute an A* route on the canonical navigation graph.</div>
                 )}
 
                 {activeProject.id === "fac_bsr_block" && (
-                  <div style={{ paddingTop: 10, borderTop: "1px solid rgba(15,23,42,0.08)", fontSize: 11.5 }}>
-                    <div style={{ fontWeight: 700, marginBottom: 4 }}>Source Inspection (3 Blueprint Photos)</div>
+                  <div style={{ paddingTop: 10, borderTop: "1px solid rgba(15,23,42,0.08)", fontSize: 11.5, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div style={{ fontWeight: 700 }}>Orientation &amp; Blueprint Calibration</div>
+                    <div style={{ color: "var(--text-subtle)" }}>
+                      True North offset:{" "}
+                      <strong>{activeProject.draft.buildings[0]?.true_north_offset_deg.toFixed(1)}°</strong>{" "}
+                      ({activeProject.draft.buildings[0]?.north_offset_verified ? "verified" : "unverified"})
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          updateActiveProject((p) =>
+                            applyNorthOrientationToProject(
+                              p,
+                              GVP_NORTH_CALIBRATION.trueNorthOffsetDeg,
+                              true,
+                              user.name,
+                              GVP_NORTH_CALIBRATION.sourceRef
+                            )
+                          )
+                        }
+                      >
+                        <Compass size={12} /> Apply HD North (20.5°)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          updateActiveProject((p) =>
+                            applyNorthOrientationToProject(
+                              p,
+                              (p.draft.buildings[0]?.true_north_offset_deg ?? 0) + 180,
+                              true,
+                              user.name,
+                              "flip-180"
+                            )
+                          )
+                        }
+                      >
+                        Flip 180°
+                      </button>
+                    </div>
                     {COLLEGE_BLUEPRINT_INSPECTION.map((info) => (
-                      <div key={info.floorId} style={{ marginBottom: 4, color: "var(--text-subtle)" }}>
-                        <strong>F{info.floorLabel}:</strong> {info.scaleStatus}, no north arrow, {info.perspectiveDistortion.replace("_", " ")}
+                      <div key={info.floorId} style={{ color: "var(--text-subtle)" }}>
+                        <strong>Floor {info.floorLabel}:</strong> {info.scaleStatus},{" "}
+                        {info.northArrowPresent ? "north arrow present" : "north inherited"}
                       </div>
                     ))}
+
+                    <div style={{ marginTop: 6, paddingTop: 6, borderTop: "1px dashed rgba(15,23,42,0.12)", display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div style={{ fontWeight: 700 }}>Quick Metric Scale Calibrator</div>
+                      <select
+                        className="select"
+                        style={{ height: 28, fontSize: 11.5, padding: "0 6px" }}
+                        value={calibFloorId || allFloors[0]?.id || ""}
+                        onChange={(e) => setCalibFloorId(e.target.value)}
+                      >
+                        {allFloors.map((f) => (
+                          <option key={f.id} value={f.id}>Floor {f.floor_label}</option>
+                        ))}
+                      </select>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                        <label style={{ fontSize: 10.5, color: "var(--text-subtle)" }}>
+                          Measured (m)
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.1"
+                            className="input mono"
+                            style={{ height: 28, fontSize: 11.5, marginTop: 2 }}
+                            value={calibMeasuredM}
+                            onChange={(e) => setCalibMeasuredM(e.target.value)}
+                          />
+                        </label>
+                        <label style={{ fontSize: 10.5, color: "var(--text-subtle)" }}>
+                          Plan units
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.1"
+                            className="input mono"
+                            style={{ height: 28, fontSize: 11.5, marginTop: 2 }}
+                            value={calibBlueprintUnits}
+                            onChange={(e) => setCalibBlueprintUnits(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          const targetFloor = calibFloorId || allFloors[0]?.id;
+                          const m = Number(calibMeasuredM);
+                          const u = Number(calibBlueprintUnits);
+                          if (!targetFloor || !(m > 0) || !(u > 0)) return;
+                          updateActiveProject((p) =>
+                            calibrateFloorScale(p, targetFloor, m, u, user.name)
+                          );
+                        }}
+                      >
+                        Apply Scale to Floor
+                      </button>
+                    </div>
+
+                    {allFloors.length >= 2 && (() => {
+                      const base = allFloors[0]!;
+                      const upper = allFloors[1]!;
+                      const align = computeStairCoreAlignment(base, upper, activeProject.nav_graph_draft.nodes);
+                      return (
+                        <div style={{ fontSize: 11, color: align.aligned && align.residualM === 0 ? "#0f766e" : "var(--text-subtle)" }}>
+                          Stair alignment (F{base.floor_label}→F{upper.floor_label}):{" "}
+                          <strong>{align.matchedPairs} cores</strong> · residual{" "}
+                          <span className="mono">{align.residualM.toFixed(2)} m</span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -1773,16 +2237,25 @@ export function App() {
               </div>
 
               <div className="card">
-                <h3 style={{ margin: "0 0 12px" }}>Verified QR Anchors</h3>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
+                  <h3 style={{ margin: 0 }}>Project QR Anchors</h3>
+                  <button type="button" className="btn btn-sm" onClick={handleRegenerateQrAnchors}>
+                    <RefreshCw size={13} /> Regenerate for {activeProject.name}
+                  </button>
+                </div>
                 {activeProject.qr_anchors_draft.anchors.length === 0 ? (
-                  <div style={{ fontSize: 13, color: "var(--text-subtle)" }}>No QR anchors registered yet.</div>
+                  <div style={{ fontSize: 13, color: "var(--text-subtle)" }}>
+                    No QR anchors registered yet. Click <strong>Regenerate</strong> above to link QR codes to this project&apos;s floors.
+                  </div>
                 ) : (
                   <div className="grid-3">
                     {activeProject.qr_anchors_draft.anchors.map((a) => {
                       const liveVisitorUrl = `${window.location.origin}/?visit=1&fac=${encodeURIComponent(activeProject.id)}&anchor=${encodeURIComponent(a.short_code)}`;
+                      const floorObj = allFloors.find((f) => f.id === a.floor_id);
+                      const sub = floorObj ? `Floor ${floorObj.floor_label} · ${a.verified ? "VERIFIED" : "DRAFT"}` : a.floor_id;
                       return (
                         <div key={a.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                          <QrCard value={liveVisitorUrl} label={a.short_code} sublabel={a.floor_id} />
+                          <QrCard value={liveVisitorUrl} label={a.short_code} sublabel={sub} />
                           <button
                             className="btn btn-sm"
                             onClick={() =>
@@ -1805,6 +2278,15 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {cameraNavOpen && activeProject && computedRoute?.found && (
+        <CameraNavOverlay
+          route={computedRoute}
+          trueNorthOffsetDeg={activeProject.draft.buildings[0]?.true_north_offset_deg ?? 0}
+          northOffsetVerified={activeProject.draft.buildings[0]?.north_offset_verified ?? false}
+          onClose={() => setCameraNavOpen(false)}
+        />
+      )}
 
       {jobPendingDelete && (
         <div

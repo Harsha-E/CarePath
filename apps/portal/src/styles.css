@@ -110,6 +110,21 @@ button, input, select, textarea {
   border-radius: 50%;
 }
 
+@keyframes floatMint {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(38px, 28px, 0) scale(1.06); }
+}
+
+@keyframes floatPeach {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-34px, -26px, 0) scale(1.05); }
+}
+
+@keyframes floatTorus {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(-18px, 22px, 0) rotate(12deg); }
+}
+
 .orb-mint {
   width: 420px;
   height: 420px;
@@ -117,6 +132,8 @@ button, input, select, textarea {
   left: -90px;
   background: radial-gradient(circle at 32% 30%, #d4f7ea 0%, var(--mint-pastel) 55%, rgba(40, 181, 168, 0.38) 100%);
   opacity: 0.72;
+  will-change: transform;
+  animation: floatMint 16s ease-in-out infinite;
 }
 
 .orb-peach {
@@ -126,6 +143,8 @@ button, input, select, textarea {
   right: -70px;
   background: radial-gradient(circle at 32% 28%, #ffefd9 0%, var(--amber-pastel) 58%, rgba(243, 152, 26, 0.36) 100%);
   opacity: 0.78;
+  will-change: transform;
+  animation: floatPeach 19s ease-in-out infinite;
 }
 
 .auth-torus {
@@ -137,6 +156,12 @@ button, input, select, textarea {
   border-radius: 50%;
   border: 34px solid rgba(255, 211, 165, 0.62);
   box-shadow: inset 0 5px 12px rgba(255, 255, 255, 0.85), 0 16px 28px rgba(243, 152, 26, 0.14);
+  will-change: transform;
+  animation: floatTorus 22s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb-mint, .orb-peach, .auth-torus { animation: none; }
 }
 
 .auth-hero,
@@ -853,6 +878,62 @@ button, input, select, textarea {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.viewer-fullscreen {
+  position: fixed !important;
+  inset: 12px !important;
+  z-index: 90 !important;
+  height: calc(100vh - 24px) !important;
+  border-radius: 24px !important;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28) !important;
+  background: #edf2f7 !important;
+}
+
+.layer-dropdown {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.layer-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 170px;
+  padding: 8px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 14px 32px -6px rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.layer-check-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.layer-check-item:hover {
+  background: rgba(40, 181, 168, 0.1);
+}
+
+.layer-check-item input[type="checkbox"] {
+  accent-color: #28b5a8;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
 }
 
 .canvas-toolbar {

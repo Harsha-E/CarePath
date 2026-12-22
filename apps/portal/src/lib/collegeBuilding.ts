@@ -39,7 +39,7 @@ export interface BlueprintInspectionSummary {
   sourceFile: string;
   drawingType: "raster_photo";
   scaleStatus: "uncalibrated";
-  northArrowPresent: false;
+  northArrowPresent: boolean;
   perspectiveDistortion: "slight_camera_tilt";
   notes: string[];
 }
@@ -65,16 +65,17 @@ export const COLLEGE_BLUEPRINT_INSPECTION: BlueprintInspectionSummary[] = [
     floorId: "flr_bsr_07",
     floorLabel: "1",
     series: "700-series",
-    sourceFile: "media_1797951280367_3b0207f3.jpg",
+    sourceFile: "floor-1-700-series-with-north.jpg",
     drawingType: "raster_photo",
     scaleStatus: "uncalibrated",
-    northArrowPresent: false,
+    northArrowPresent: true,
     perspectiveDistortion: "slight_camera_tilt",
     notes: [
       "Signboard title: 'Prof B. Sarwasware Rao Block'.",
+      "HD signboard photo includes compass rose in bottom-left: arrow points 20.5° W of plan-up (+Y) -> true_north_offset_deg = 20.5°.",
       "'You Are Here' red marker sits near East Courtyard stair & 714.",
       "Clearly visible brown doorway arcs along corridors.",
-      "No explicit scale bar, room dimensions, or north arrow on signboard.",
+      "No explicit scale bar or numeric room dimensions on signboard.",
     ],
   },
   {
@@ -676,7 +677,11 @@ export function createCollegeBuildingProject(
 
   const allNodes = [...f6.nodes, ...f7.nodes, ...f8.nodes];
   const allEdges = [...f6.edges, ...f7.edges, ...f8.edges, ...stairEdges];
-  const allIssues = [...f6.issues, ...f7.issues, ...f8.issues];
+  // North offset derived from HD Floor 1 compass rose (20.5° W of plan-up -> +20.5° CW offset).
+  // Clears MISSING_NORTH_OFFSET blocking issues; UNCALIBRATED_SCALE remains until measured physically.
+  const allIssues = [...f6.issues, ...f7.issues, ...f8.issues].filter(
+    (i) => i.code !== "MISSING_NORTH_OFFSET"
+  );
 
   return {
     id: facilityId,
@@ -728,8 +733,8 @@ export function createCollegeBuildingProject(
         {
           id: buildingId,
           name: "Prof B. Sarwasware Rao Block",
-          true_north_offset_deg: 0,
-          north_offset_verified: false,
+          true_north_offset_deg: 20.5,
+          north_offset_verified: true,
           geo_reference: null,
           floors: [f6.floor, f7.floor, f8.floor],
         },
@@ -798,7 +803,50 @@ export function createCollegeBuildingProject(
       schema_version: SCHEMA_VERSION,
       facility_id: facilityId,
       version_id: "ver_0001_draft",
-      anchors: [],
+      anchors: [
+        {
+          id: "qra_bsr_g_ent",
+          short_code: "GVP-G-ENT",
+          building_id: buildingId,
+          floor_id: "flr_bsr_06",
+          nav_node_id: "nd_flr_bsr_06_spine",
+          position: { x: 30.75, y: 12.5, z_m: 0 },
+          mount_height_m: 1.4,
+          facing_heading_deg: 0,
+          qr_url: `https://care-path.pages.dev/?visit=1&fac=${facilityId}&anchor=GVP-G-ENT`,
+          qr_payload: { v: 1, fac: facilityId, ver: "ver_0001_draft", qra: "qra_bsr_g_ent" },
+          verified: false,
+          last_verified_at: null,
+        },
+        {
+          id: "qra_bsr_1_stw",
+          short_code: "GVP-1-STW",
+          building_id: buildingId,
+          floor_id: "flr_bsr_07",
+          nav_node_id: "nd_st_w_f7",
+          position: { x: 17, y: 9, z_m: 3.6 },
+          mount_height_m: 1.4,
+          facing_heading_deg: 0,
+          qr_url: `https://care-path.pages.dev/?visit=1&fac=${facilityId}&anchor=GVP-1-STW`,
+          qr_payload: { v: 1, fac: facilityId, ver: "ver_0001_draft", qra: "qra_bsr_1_stw" },
+          verified: false,
+          last_verified_at: null,
+        },
+        {
+          id: "qra_bsr_2_ste",
+          short_code: "GVP-2-STE",
+          building_id: buildingId,
+          floor_id: "flr_bsr_08",
+          nav_node_id: "nd_st_e_f8",
+          position: { x: 40, y: 9, z_m: 7.2 },
+          mount_height_m: 1.4,
+          facing_heading_deg: 0,
+          qr_url: `https://care-path.pages.dev/?visit=1&fac=${facilityId}&anchor=GVP-2-STE`,
+          qr_payload: { v: 1, fac: facilityId, ver: "ver_0001_draft", qra: "qra_bsr_2_ste" },
+          verified: false,
+          last_verified_at: null,
+        },
+      ],
     },
     jobs: [],
     published: [],
@@ -808,7 +856,7 @@ export function createCollegeBuildingProject(
         timestamp: now,
         actor: actorName,
         summary:
-          "Imported Prof B. Sarwasware Rao Block (Floors 6, 7, 8) from 3 photographed signboards — UNCALIBRATED, requires physical verification.",
+          "Imported Prof B. Sarwasware Rao Block (Floors G, 1, 2 — 600/700/800-series rooms) from 3 photographed signboards — UNCALIBRATED, requires physical verification.",
       },
     ],
   };

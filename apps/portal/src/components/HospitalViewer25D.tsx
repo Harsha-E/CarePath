@@ -74,51 +74,58 @@ const SPACE_TINTS: Record<Space["type"], number> = {
   service: 0xeaf0f5,
 };
 
-function makeLabelSprite(text: string): THREE.Sprite {
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d")!;
-  ctx.font = "600 24px 'Plus Jakarta Sans', -apple-system, sans-serif";
-  const width = Math.max(110, Math.ceil(ctx.measureText(text).width) + 30);
-  canvas.width = width;
-  canvas.height = 48;
+function makeLabelSprite(text: string, cache: Map<string, { tex: THREE.CanvasTexture; w: number; h: number }>): THREE.Sprite {
+  let entry = cache.get(text);
+  if (!entry) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d")!;
+    ctx.font = "600 22px 'Plus Jakarta Sans', -apple-system, sans-serif";
+    const width = Math.max(96, Math.ceil(ctx.measureText(text).width) + 26);
+    canvas.width = width;
+    canvas.height = 44;
 
-  ctx.fillStyle = "rgba(24, 34, 52, 0.86)";
-  ctx.beginPath();
-  ctx.roundRect(0, 4, width, 40, 20);
-  ctx.fill();
+    ctx.fillStyle = "rgba(24, 34, 52, 0.86)";
+    ctx.beginPath();
+    ctx.roundRect(0, 3, width, 38, 19);
+    ctx.fill();
 
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
-  ctx.lineWidth = 2;
-  ctx.stroke();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
 
-  ctx.font = "600 22px 'Plus Jakarta Sans', -apple-system, sans-serif";
-  ctx.fillStyle = "#ffffff";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, width / 2, 24);
+    ctx.font = "600 20px 'Plus Jakarta Sans', -apple-system, sans-serif";
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, width / 2, 22);
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+    entry = { tex, w: width / 64, h: 44 / 64 };
+    cache.set(text, entry);
+  }
+  const mat = new THREE.SpriteMaterial({ map: entry.tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(width / 62, 48 / 62, 1);
+  sprite.scale.set(entry.w, entry.h, 1);
   sprite.renderOrder = 20;
   return sprite;
 }
 
-function disposeGroupResources(group: THREE.Group, sharedMats: HospitalMaterialSet) {
+function disposeGroupResources(group: THREE.Group, sharedMats: HospitalMaterialSet, sharedGeoms?: Set<THREE.BufferGeometry>) {
   const shared = new Set<THREE.Material>(
     Object.values(sharedMats).filter((v): v is THREE.Material => v instanceof THREE.Material)
   );
   group.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      obj.geometry.dispose();
+      if (!sharedGeoms?.has(obj.geometry)) obj.geometry.dispose();
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         if (m && !shared.has(m)) m.dispose();
       }
     } else if (obj instanceof THREE.Sprite) {
-      obj.material.map?.dispose();
+      // Cached label textures are disposed on viewer unmount.
       obj.material.dispose();
     }
   });
@@ -172,6 +179,8 @@ export function HospitalViewer25D({
   const autoRotateRef = useRef(autoRotate && viewMode === "isometric");
   autoRotateRef.current = autoRotate && viewMode === "isometric";
   const matsRef = useRef<HospitalMaterialSet | null>(null);
+  const labelTexCacheRef = useRef<Map<string, { tex: THREE.CanvasTexture; w: number; h: number }>>(new Map());
+  const unitBoxGeomRef = useRef<THREE.BoxGeometry | null>(null);
   const onSelectSpaceRef = useRef(onSelectSpace);
   const onSelectEntityRef = useRef(onSelectEntity);
   onSelectSpaceRef.current = onSelectSpace;
@@ -243,11 +252,41 @@ export function HospitalViewer25D({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
+    controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
     controls.minDistance = 6;
     controls.maxDistance = 120;
+    // Middle mouse wheel hold = Hand / Pan (like Tinkercad / Kodular / CAD)
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+    controls.screenSpacePanning = true;
     controlsRef.current = controls;
+
+    renderer.domElement.style.display = "block";
+    renderer.domElement.style.cursor = "grab";
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        renderer.domElement.style.cursor = "grabbing";
+      } else if (e.button === 0) {
+        renderer.domElement.style.cursor = "grabbing";
+      }
+    };
+    const onPointerUp = () => {
+      renderer.domElement.style.cursor = "grab";
+    };
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button === 1) e.preventDefault();
+    };
+    renderer.domElement.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", onPointerUp);
+    renderer.domElement.addEventListener("auxclick", onAuxClick);
+
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    unitBoxGeomRef.current = unitBox;
 
     // Studio daylight architectural lighting
     scene.add(new THREE.HemisphereLight(0xfdfeff, 0xc4d4e4, 0.92));
@@ -411,9 +450,17 @@ export function HospitalViewer25D({
       if (rafId) cancelAnimationFrame(rafId);
       controls.removeEventListener("change", onControlsChange);
       ro.disconnect();
+      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      renderer.domElement.removeEventListener("auxclick", onAuxClick);
       renderer.domElement.removeEventListener("click", handleClick);
-      disposeGroupResources(group, mats);
-      disposeGroupResources(overlayGroup, mats);
+      const sharedGeoms = unitBoxGeomRef.current ? new Set<THREE.BufferGeometry>([unitBoxGeomRef.current]) : undefined;
+      disposeGroupResources(group, mats, sharedGeoms);
+      disposeGroupResources(overlayGroup, mats, sharedGeoms);
+      unitBoxGeomRef.current?.dispose();
+      unitBoxGeomRef.current = null;
+      for (const entry of labelTexCacheRef.current.values()) entry.tex.dispose();
+      labelTexCacheRef.current.clear();
       mats.dispose();
       envTex.dispose();
       pmrem.dispose();
@@ -482,7 +529,8 @@ export function HospitalViewer25D({
     const mats = matsRef.current;
     if (!group || !mats) return;
 
-    disposeGroupResources(group, mats);
+    const sharedGeoms = unitBoxGeomRef.current ? new Set<THREE.BufferGeometry>([unitBoxGeomRef.current]) : undefined;
+    disposeGroupResources(group, mats, sharedGeoms);
     while (group.children.length > 0) {
       group.remove(group.children[0]!);
     }
@@ -583,7 +631,7 @@ export function HospitalViewer25D({
             space.label_point[1],
             elev + (isElev || isStair ? 3.1 : 1.45)
           );
-          const label = makeLabelSprite(space.name);
+          const label = makeLabelSprite(space.name, labelTexCacheRef.current);
           label.position.set(lx, ly, lz);
           group.add(label);
         }
@@ -596,8 +644,9 @@ export function HospitalViewer25D({
         group.add(buildFloorWallsGroup(floor, elev + 0.08, wallHeight, layers.windows, mats));
       }
 
-      // 4. Doors / Openings inside carved wall gaps
+      // 4. Doors / Openings inside carved wall gaps (reuse single unit BoxGeometry across all doors)
       if (layers.openings) {
+        const unitBox = unitBoxGeomRef.current ?? new THREE.BoxGeometry(1, 1, 1);
         for (const opn of floor.openings) {
           const [dx, dy, dz] = facilityToThree(opn.center[0], opn.center[1], elev + 0.08);
           const doorGroup = new THREE.Group();
@@ -613,22 +662,21 @@ export function HospitalViewer25D({
           };
 
           const leaf = new THREE.Mesh(
-            new THREE.BoxGeometry(opn.width_m * 0.92, 2.04, 0.08),
+            unitBox,
             opn.accessibility.wheelchair_accessible ? mats.doorLeafAccessible : mats.doorLeafStandard
           );
+          leaf.scale.set(opn.width_m * 0.92, 2.04, 0.08);
           leaf.position.set(0, 1.02, 0);
-          leaf.castShadow = true;
           doorGroup.add(leaf);
 
-          const header = new THREE.Mesh(
-            new THREE.BoxGeometry(opn.width_m + 0.14, 0.1, 0.22),
-            mats.doorFrame
-          );
+          const header = new THREE.Mesh(unitBox, mats.doorFrame);
+          header.scale.set(opn.width_m + 0.14, 0.1, 0.22);
           header.position.y = 2.09;
           doorGroup.add(header);
 
           for (const side of [-1, 1]) {
-            const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.1, 0.22), mats.doorFrame);
+            const jamb = new THREE.Mesh(unitBox, mats.doorFrame);
+            jamb.scale.set(0.08, 2.1, 0.22);
             jamb.position.set((side * (opn.width_m + 0.06)) / 2, 1.05, 0);
             doorGroup.add(jamb);
           }
