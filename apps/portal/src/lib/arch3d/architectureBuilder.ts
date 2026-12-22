@@ -68,10 +68,7 @@ export function buildFloorSlabsGroup(
     if (!shape) continue;
     const geom = new THREE.ExtrudeGeometry(shape, {
       depth: slabThickness,
-      bevelEnabled: true,
-      bevelThickness: 0.025,
-      bevelSize: 0.12,
-      bevelSegments: 2,
+      bevelEnabled: false,
     });
     geom.rotateX(-Math.PI / 2);
     const mesh = new THREE.Mesh(geom, mats.floorSlab);
