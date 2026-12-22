@@ -17,7 +17,11 @@ import {
   RotateCw,
   XCircle,
 } from "lucide-react";
-import { signOutFirebase } from "./lib/firebase.ts";
+import {
+  loadTenantProjectsFromFirestore,
+  saveProjectToFirestore,
+  signOutFirebase,
+} from "./lib/firebase.ts";
 import { AuthScreen } from "./components/AuthScreen.tsx";
 import { FloorEditor2D } from "./components/FloorEditor2D.tsx";
 import { HospitalViewer25D } from "./components/HospitalViewer25D.tsx";
@@ -82,22 +86,47 @@ export function App() {
   const [publishMessage, setPublishMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Load tenant projects on login (seed canonical 2-floor demo project on first visit).
+  // Load tenant projects on login (Firestore first, localStorage fallback, seed demo if empty).
   useEffect(() => {
     if (!user) return;
-    let stored = loadStoredProjects(user.tenant_id);
-    if (stored.length === 0) {
-      stored = [createDemoHospitalProject(user.tenant_id, user.name)];
-      saveStoredProjects(user.tenant_id, stored);
-    }
-    setProjects(stored);
-    setActiveProjectId((prev) => prev ?? stored[0]?.id ?? null);
+    let active = true;
+    const localStored = loadStoredProjects(user.tenant_id);
+    const initial =
+      localStored.length > 0
+        ? localStored
+        : [createDemoHospitalProject(user.tenant_id, user.name)];
+    setProjects(initial);
+    setActiveProjectId((prev) => prev ?? initial[0]?.id ?? null);
+    saveStoredProjects(user.tenant_id, initial);
+
+    void loadTenantProjectsFromFirestore(user.tenant_id).then((remote) => {
+      if (!active || remote === null) return;
+      if (remote.length > 0) {
+        setProjects(remote);
+        setActiveProjectId((prev) =>
+          prev && remote.some((p) => p.id === prev) ? prev : remote[0].id
+        );
+        saveStoredProjects(user.tenant_id, remote);
+      } else {
+        // First time this tenant connects to Firestore: seed initial project(s).
+        for (const proj of initial) void saveProjectToFirestore(proj);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
   }, [user]);
 
   useEffect(() => {
-    if (user && projects.length > 0) {
-      saveStoredProjects(user.tenant_id, projects);
-    }
+    if (!user || projects.length === 0) return;
+    saveStoredProjects(user.tenant_id, projects);
+    const timer = window.setTimeout(() => {
+      for (const proj of projects) {
+        void saveProjectToFirestore(proj);
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
   }, [user, projects]);
 
   const activeProject = useMemo(
@@ -546,6 +575,11 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <div className="auth-ambient" aria-hidden="true">
+        <div className="auth-orb orb-mint" />
+        <div className="auth-orb orb-peach" />
+        <div className="auth-torus" />
+      </div>
       {/* Sidebar */}
       <aside className="sidebar">
         <div className="brand">

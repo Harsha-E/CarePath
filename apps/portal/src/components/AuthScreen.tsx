@@ -10,7 +10,7 @@ export function AuthScreen({ onAuthenticate }: Props) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [name, setName] = useState("Dr. Lakshmi Prasad");
   const [hospital, setHospital] = useState("King George Hospital, Vizag");
-  const [email, setEmail] = useState("lakshmi@kghvizag.ap.gov.in");
+  const [email, setEmail] = useState("admin@gmail.com");
   const [password, setPassword] = useState("demo-password");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -19,7 +19,7 @@ export function AuthScreen({ onAuthenticate }: Props) {
 
   const inferRole = (addr: string): AuthUser["role"] => {
     const clean = addr.trim().toLowerCase();
-    return clean.startsWith("admin@") || clean === "admin@carepath.ap.gov.in"
+    return clean === "admin@gmail.com" || clean.startsWith("admin@")
       ? "admin"
       : "editor";
   };
@@ -186,10 +186,28 @@ export function AuthScreen({ onAuthenticate }: Props) {
                 className="input"
                 type="email"
                 value={email}
-                placeholder="facilities@kghvizag.ap.gov.in"
+                placeholder="admin@gmail.com or hospital@gov.in"
                 onChange={(e) => setEmail(e.target.value)}
                 required
               />
+              <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                  onClick={() => setEmail("admin@gmail.com")}
+                >
+                  admin@gmail.com
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                  onClick={() => setEmail("hospital@gov.in")}
+                >
+                  hospital@gov.in
+                </button>
+              </div>
             </div>
             <div className="field">
               <label>Password</label>
@@ -211,8 +229,6 @@ export function AuthScreen({ onAuthenticate }: Props) {
               {submitting ? "Please wait..." : isRegister ? "Create account" : "Sign in"}
             </button>
           </form>
-
-          <p className="auth-footnote">Firebase Auth · carepath-67e3a</p>
         </div>
       </div>
     </div>
