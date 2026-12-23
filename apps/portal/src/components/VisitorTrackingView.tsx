@@ -164,6 +164,7 @@ export function VisitorTrackingView({
       }
       const res = positioningSession.applyQrScan(code, d.timestampMs);
       if (res.ok) {
+        setArrivedStartNodeId(null);
         setSelectedAnchorOverride(code);
       }
     };
@@ -284,7 +285,36 @@ export function VisitorTrackingView({
     [facility.buildings]
   );
 
-  const startNodeId = anchor?.nav_node_id ?? navGraph.nodes[0]?.id ?? "";
+  const [activeFloorId, setActiveFloorId] = useState<string>(
+    anchor?.floor_id ?? allFloors[0]?.id ?? "all"
+  );
+
+  const [arrivedStartNodeId, setArrivedStartNodeId] = useState<string | null>(null);
+
+  // Sync the displayed floor map whenever a QR anchor is resolved or scanned.
+  useEffect(() => {
+    if (anchor?.floor_id && !arrivedStartNodeId) {
+      setActiveFloorId(anchor.floor_id);
+    }
+  }, [anchor?.floor_id, arrivedStartNodeId]);
+
+  // Distinct start node priority:
+  // 1. Last reached destination (`arrivedStartNodeId`) so onward trips NEVER reset to Main Entrance!
+  // 2. Locked QR anchor (e.g. BSR-2-QR -> GVP-2-STE on Floor 2).
+  // 3. Anchor/node on the currently viewed floor — NEVER silently fall back to Ground Floor!
+  const startNodeId = useMemo(() => {
+    if (arrivedStartNodeId && navGraph.nodes.some((n) => n.id === arrivedStartNodeId)) {
+      return arrivedStartNodeId;
+    }
+    if (anchor?.nav_node_id) return anchor.nav_node_id;
+    const floorAnchor = qrAnchors.anchors.find((a) => a.floor_id === activeFloorId);
+    if (floorAnchor) return floorAnchor.nav_node_id;
+    const floorNode =
+      navGraph.nodes.find((n) => n.floor_id === activeFloorId && (n.kind === "entrance" || n.kind === "stair_landing")) ??
+      navGraph.nodes.find((n) => n.floor_id === activeFloorId);
+    return floorNode?.id ?? navGraph.nodes[0]?.id ?? "";
+  }, [arrivedStartNodeId, anchor, qrAnchors.anchors, activeFloorId, navGraph.nodes]);
+
   const roomNodes = useMemo(
     () =>
       navGraph.nodes.filter(
@@ -296,9 +326,6 @@ export function VisitorTrackingView({
   const [goalNodeId, setGoalNodeId] = useState<string>(roomNodes[0]?.id ?? "");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [activeTileKey, setActiveTileKey] = useState<string | null>(null);
-  const [activeFloorId, setActiveFloorId] = useState<string>(
-    anchor?.floor_id ?? allFloors[0]?.id ?? "all"
-  );
   const [cameraOpen, setCameraOpen] = useState<boolean>(false);
   const [fullscreen, setFullscreen] = useState<boolean>(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
@@ -787,6 +814,20 @@ export function VisitorTrackingView({
           trueNorthOffsetDeg={buildingNorth}
           northOffsetVerified={northVerified}
           onClose={() => setCameraOpen(false)}
+          onArrivedContinue={(arrivedNodeId) => {
+            const arrivedNode = navGraph.nodes.find((n) => n.id === arrivedNodeId);
+            setArrivedStartNodeId(arrivedNodeId);
+            if (arrivedNode) {
+              setActiveFloorId(arrivedNode.floor_id);
+              positioningSession.confirmUserFloor(arrivedNode.floor_id);
+            }
+            const nextDefault = navGraph.nodes.find(
+              (n) => n.id !== arrivedNodeId && n.kind === "room_centroid" && n.floor_id === arrivedNode?.floor_id
+            );
+            if (nextDefault) setGoalNodeId(nextDefault.id);
+            setSearchQuery("");
+            setCameraOpen(false);
+          }}
         />
       )}
     </div>

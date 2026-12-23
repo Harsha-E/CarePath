@@ -62,6 +62,8 @@ interface Props {
   trueNorthOffsetDeg: number;
   northOffsetVerified: boolean;
   onClose: () => void;
+  /** Called when the visitor arrives and chooses to navigate somewhere else from here. */
+  onArrivedContinue?: (arrivedNodeId: string) => void;
 }
 
 interface LiveGpsState {
@@ -100,6 +102,7 @@ export function CameraNavOverlay({
   trueNorthOffsetDeg,
   northOffsetVerified,
   onClose,
+  onArrivedContinue,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -977,7 +980,18 @@ export function CameraNavOverlay({
 
           <button
             type="button"
-            onClick={isArrived ? onClose : handleNext}
+            onClick={
+              isArrived
+                ? () => {
+                    const lastNode = route.nodes[route.nodes.length - 1];
+                    if (onArrivedContinue && lastNode) {
+                      onArrivedContinue(lastNode.id);
+                    } else {
+                      onClose();
+                    }
+                  }
+                : handleNext
+            }
             style={{
               minHeight: 50,
               borderRadius: 18,
@@ -995,7 +1009,9 @@ export function CameraNavOverlay({
             }}
           >
             {isArrived
-              ? "Done"
+              ? onArrivedContinue
+                ? "Navigate from Here"
+                : "Done"
               : guidance.isFloorChange
                 ? `Reached Floor (${guidance.floorChangeDirection === "down" ? "Down" : "Up"})`
                 : `Step ${stepIndex + 1} / ${guidance.totalSteps} · Next`}
