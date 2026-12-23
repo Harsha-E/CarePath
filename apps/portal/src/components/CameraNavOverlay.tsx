@@ -109,7 +109,7 @@ export function CameraNavOverlay({
   const [showStaffCard, setShowStaffCard] = useState(false);
   const [liveGps, setLiveGps] = useState<LiveGpsState | null>(null);
   const [gpsStatus, setGpsStatus] = useState<"locating" | "locked" | "unavailable">("locating");
-  const [showTelemetry, setShowTelemetry] = useState(true);
+  const [showTelemetry, setShowTelemetry] = useState(false);
 
   const floorMap = useMemo(() => new Map(floors.map((f) => [f.id, f])), [floors]);
   const guidance = buildCameraGuidanceStep(route, stepIndex, deviceHeadingDeg);

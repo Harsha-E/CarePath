@@ -184,38 +184,115 @@ export function computeRoute(
       const formatMeters = (m: number): string =>
         m >= 10 ? `${Math.round(m)} m` : `${Number(m.toFixed(1))} m`;
 
+      const friendlyFloorName = (node: NavNode): string => {
+        const id = node.floor_id.toLowerCase();
+        // Common floor ID conventions (flr_bsr_06/07/08, flr_main_00/01, etc.)
+        if (/(^|_)(g|ground|00|0|06)$/.test(id)) return "Ground Floor";
+        if (/(^|_)(1|01|07)$/.test(id)) return "First Floor";
+        if (/(^|_)(2|02|08)$/.test(id)) return "Second Floor";
+        if (/(^|_)(3|03|09)$/.test(id)) return "Third Floor";
+        const label = node.label ?? "";
+        const m = label.match(/floor\s+(g|ground|\d+)/i);
+        if (m) {
+          const tok = m[1].toLowerCase();
+          if (tok === "g" || tok === "ground" || tok === "0") return "Ground Floor";
+          if (tok === "1") return "First Floor";
+          if (tok === "2") return "Second Floor";
+          if (tok === "3") return "Third Floor";
+          return `Floor ${m[1]}`;
+        }
+        return node.z_m <= 0.5 ? "Ground Floor" : `Floor at ${node.z_m.toFixed(1)} m`;
+      };
+
+      const segmentBearingDeg = (a: NavNode, b: NavNode): number | null => {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        if (Math.hypot(dx, dy) < 0.2) return null;
+        // Facility +Y = North (0°), +X = East (90°), CW positive
+        return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+      };
+
+      const computeTurnPhrase = (
+        prevFrom: NavNode | undefined,
+        currFrom: NavNode,
+        currTo: NavNode
+      ): "turn left" | "turn right" | "turn around" | "continue straight" | null => {
+        if (!prevFrom || prevFrom.floor_id !== currFrom.floor_id || currFrom.floor_id !== currTo.floor_id) {
+          return null;
+        }
+        const b1 = segmentBearingDeg(prevFrom, currFrom);
+        const b2 = segmentBearingDeg(currFrom, currTo);
+        if (b1 === null || b2 === null) return null;
+        let delta = ((b2 - b1 + 540) % 360) - 180; // [-180, +180), positive = right (CW)
+        if (Math.abs(delta) >= 145) return "turn around";
+        if (delta >= 35) return "turn right";
+        if (delta <= -35) return "turn left";
+        return "continue straight";
+      };
+
+      const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+      const isMultiFloorRoute = nodes.some((n) => n.floor_id !== nodes[0].floor_id);
+      const startFloorName = friendlyFloorName(nodes[0]);
+
       const rawSteps: RouteStep[] = hops.map(({ edge, reversed }, idx) => {
+        const prevNode = idx > 0 ? nodes[idx - 1] : undefined;
         const fromNode = nodes[idx];
         const toNode = nodes[idx + 1];
         const nextNode = nodes[idx + 2];
         const fromName = cleanLabel(fromNode);
         const toName = cleanLabel(toNode);
         const nextName = nextNode ? cleanLabel(nextNode) : null;
+        const turn = computeTurnPhrase(prevNode, fromNode, toNode);
 
         let instruction: string;
         if (fromNode.floor_id !== toNode.floor_id) {
-          const rawTpl = !reversed && edge.instruction_template ? edge.instruction_template : null;
-          instruction =
-            rawTpl && !/\bnd_[a-z0-9_]+/i.test(rawTpl)
-              ? ensurePeriod(rawTpl)
-              : `Take ${edge.mode === "elevator" ? "the elevator" : "the stairs"} to ${toName}.`;
+          const modeWord =
+            edge.mode === "elevator"
+              ? "the elevator"
+              : edge.mode === "ramp"
+                ? "the ramp"
+                : edge.mode === "escalator"
+                  ? "the escalator"
+                  : "the stairs";
+          const dir = toNode.z_m > fromNode.z_m ? "up" : toNode.z_m < fromNode.z_m ? "down" : "";
+          const fromFlr = friendlyFloorName(fromNode);
+          const toFlr = friendlyFloorName(toNode);
+          instruction = dir
+            ? `Take ${modeWord} ${dir} from the ${fromFlr} to the ${toFlr}.`
+            : `Take ${modeWord} from the ${fromFlr} to the ${toFlr}.`;
         } else if (fromNode.kind === "room_centroid" && toNode.kind === "doorway") {
           instruction = `Exit ${fromName}.`;
         } else if (fromNode.kind === "doorway" && toNode.kind === "room_centroid") {
           instruction = `Enter ${toName}.`;
         } else if (toNode.kind === "doorway") {
-          instruction =
-            nextNode?.kind === "room_centroid" && nextName
-              ? `Proceed to ${nextName}.`
-              : `Proceed to the doorway.`;
+          if (nextNode?.kind === "room_centroid" && nextName) {
+            instruction =
+              turn === "turn left" || turn === "turn right"
+                ? `${capitalize(turn)} and proceed to ${nextName}.`
+                : `Proceed to ${nextName}.`;
+          } else {
+            instruction = `Proceed to the doorway.`;
+          }
         } else if (fromNode.kind === "doorway" && (toNode.kind === "corridor_waypoint" || toNode.kind === "junction")) {
-          instruction = `Walk along the corridor.`;
+          instruction =
+            turn === "turn left" || turn === "turn right"
+              ? `${capitalize(turn)} along the corridor.`
+              : `Walk along the corridor.`;
         } else if (fromNode.kind === "stair_landing" && (toNode.kind === "corridor_waypoint" || toNode.kind === "junction")) {
-          instruction = `Exit the stairs into the corridor.`;
+          instruction =
+            turn === "turn left" || turn === "turn right"
+              ? `Exit the stairs, ${turn}, and walk into the corridor.`
+              : `Exit the stairs into the corridor.`;
         } else if (toNode.kind === "stair_landing") {
-          instruction = `Head to ${toName}.`;
+          instruction =
+            turn === "turn left" || turn === "turn right"
+              ? `${capitalize(turn)} and head to ${toName}.`
+              : `Head to ${toName}.`;
         } else if (toNode.kind === "elevator_landing") {
-          instruction = `Head to ${toName}.`;
+          instruction =
+            turn === "turn left" || turn === "turn right"
+              ? `${capitalize(turn)} and head to ${toName}.`
+              : `Head to ${toName}.`;
         } else {
           const rawTpl = !reversed && edge.instruction_template ? edge.instruction_template : null;
           const sanitized =
@@ -226,11 +303,21 @@ export function computeRoute(
             !/^step onto\b/i.test(rawTpl)
               ? ensurePeriod(rawTpl)
               : null;
-          instruction =
+          const base =
             sanitized ??
             (toName === "the corridor"
               ? `Walk along the corridor.`
               : `Walk ${formatMeters(edge.distance_m)} toward ${toName}.`);
+          if ((turn === "turn left" || turn === "turn right") && /^Walk along /i.test(base)) {
+            instruction = `${capitalize(turn)} and ${base.charAt(0).toLowerCase()}${base.slice(1)}`;
+          } else {
+            instruction = base;
+          }
+        }
+
+        // Explicitly orient the visitor with their starting floor on multi-floor trips
+        if (idx === 0 && isMultiFloorRoute) {
+          instruction = `You are on the ${startFloorName}. ${instruction}`;
         }
 
         return {
