@@ -1,6 +1,13 @@
 export * from "./types.ts";
 export { AdaptivePdrEngine, type AdaptivePdrOptions, type DetectedStepEvent, type PhoneCarryMode } from "./adaptivePdr.ts";
 export { FloorTransitionMachine, type FloorTransitionState } from "./floorTransition.ts";
+export {
+  FloorIdentityEngine,
+  buildCanonicalFloorRegistry,
+  type FloorEvidenceSnapshot,
+  type FloorMachineState,
+  type FloorRegistryEntry,
+} from "./floorIdentityEngine.ts";
 export { matchPositionToFloor, type MapMatchResult } from "./mapMatcher.ts";
 export {
   extractRoomCodesFromText,
@@ -15,6 +22,11 @@ export {
   type ObstacleObservation,
   type TrackedObstacle,
 } from "./sceneObstacles.ts";
+export {
+  NativeObservationGate,
+  type ObservationEnvelope,
+  type ObservationEventType,
+} from "./nativeObservationEnvelope.ts";
 export {
   getNativeAndroidCapabilities,
   parseNativeArCorePose,

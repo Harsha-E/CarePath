@@ -172,7 +172,11 @@ export function CameraNavOverlay({
 
   const displayLocalX = useGpsLocal && liveGps?.localX !== null ? liveGps.localX : interpolatedPos.x;
   const displayLocalY = useGpsLocal && liveGps?.localY !== null ? liveGps.localY : interpolatedPos.y;
-  const displayFloorLabel = activeFloorMeta?.floor_label ?? destinationFloorLabel ?? "G";
+  const sessionFloorId = positioningSession?.getEstimate().floorId ?? null;
+  const authoritativeFloorMeta = positioningSession
+    ? (sessionFloorId ? floorMap.get(sessionFloorId) : undefined)
+    : activeFloorMeta;
+  const displayFloorLabel = authoritativeFloorMeta?.floor_label ?? "Locating…";
   const displayFloorRelM = activeFloorMeta?.elevation_m ?? 0;
   const altitudeFloorMatch =
     liveGps?.altitudeM !== null &&

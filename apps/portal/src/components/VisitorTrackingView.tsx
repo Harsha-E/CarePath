@@ -36,7 +36,7 @@ import {
   gpsToFacilityMeters,
 } from "../lib/pipelines/coordinateTransform.ts";
 import { resolvePortalQrAnchor } from "../lib/pipelines/positioningBridge.ts";
-import { PositioningSession } from "../lib/positioning/index.ts";
+import { NativeObservationGate, PositioningSession } from "../lib/positioning/index.ts";
 import { computeRoute } from "../lib/router.ts";
 import { GVP_CALIBRATION } from "../lib/collegeBuilding.ts";
 import { CameraNavOverlay } from "./CameraNavOverlay.tsx";
@@ -80,8 +80,8 @@ export function VisitorTrackingView({
   const viewerRef = useRef<HTMLDivElement>(null);
 
   const [selectedAnchorOverride, setSelectedAnchorOverride] = useState<string | null>(null);
-  const selectedAnchorCode =
-    selectedAnchorOverride ?? (initialAnchorCode?.trim() || qrAnchors.anchors[0]?.short_code || null);
+  // NEVER silently fall back to qrAnchors.anchors[0] — only accept an explicitly scanned/supplied anchor.
+  const selectedAnchorCode = selectedAnchorOverride ?? (initialAnchorCode?.trim() || null);
   const qrResolution = useMemo(() => {
     return resolvePortalQrAnchor({
       facilityId: facility.facility_id,
@@ -109,10 +109,50 @@ export function VisitorTrackingView({
   }, [facility, qrAnchors, selectedAnchorCode, isStudioPreview]);
 
   useEffect(() => {
+    const sessionId = positioningSession.getEstimate().sessionId;
+    const gate = new NativeObservationGate({
+      facilityId: facility.facility_id,
+      bundleVersionId: facility.version_id,
+      sessionId,
+    });
+
+    // Send validated portal-to-native session handshake when hosted in Android WebView
+    const nativeChannel = (
+      window as unknown as { __carepathNativeChannel?: { postMessage: (msg: string) => void } }
+    ).__carepathNativeChannel;
+    nativeChannel?.postMessage(
+      `session:${JSON.stringify({
+        facilityId: facility.facility_id,
+        bundleVersionId: facility.version_id,
+        sessionId,
+      })}`
+    );
+
     const onNativeQr = (ev: Event) => {
-      const detail = (ev as CustomEvent<string>).detail;
-      if (typeof detail !== "string" || !detail.trim()) return;
-      const raw = detail.trim();
+      const d = (
+        ev as CustomEvent<{
+          rawValue?: string;
+          facilityId?: string;
+          bundleVersionId?: string;
+          sessionId?: string;
+          timestampMs?: number;
+          seq?: number;
+        }>
+      ).detail;
+      if (!d || typeof d.rawValue !== "string" || typeof d.timestampMs !== "number") return;
+      if (typeof d.facilityId !== "string" || typeof d.bundleVersionId !== "string" || typeof d.sessionId !== "string") return;
+      const check = gate.accept({
+        eventType: "qr",
+        facilityId: d.facilityId,
+        bundleVersionId: d.bundleVersionId,
+        sessionId: d.sessionId,
+        timestampMs: d.timestampMs,
+        seq: d.seq,
+        valid: d.rawValue.trim().length > 0,
+        payload: d,
+      });
+      if (!check.accepted) return;
+      const raw = d.rawValue.trim();
       let code = raw;
       try {
         if (/^https?:\/\//i.test(raw)) {
@@ -122,17 +162,122 @@ export function VisitorTrackingView({
       } catch {
         code = raw;
       }
-      const res = positioningSession.applyQrScan(code);
+      const res = positioningSession.applyQrScan(code, d.timestampMs);
       if (res.ok) {
         setSelectedAnchorOverride(code);
       }
     };
+
+    const onNativeBaro = (ev: Event) => {
+      const d = (
+        ev as CustomEvent<{
+          pressureHpa?: number;
+          facilityId?: string;
+          bundleVersionId?: string;
+          sessionId?: string;
+          timestampMs?: number;
+          seq?: number;
+        }>
+      ).detail;
+      if (!d || typeof d.pressureHpa !== "number" || typeof d.timestampMs !== "number") return;
+      if (typeof d.facilityId !== "string" || typeof d.bundleVersionId !== "string" || typeof d.sessionId !== "string") return;
+      const check = gate.accept({
+        eventType: "barometer",
+        facilityId: d.facilityId,
+        bundleVersionId: d.bundleVersionId,
+        sessionId: d.sessionId,
+        timestampMs: d.timestampMs,
+        seq: d.seq,
+        valid: Number.isFinite(d.pressureHpa),
+        payload: d,
+      });
+      if (check.accepted) {
+        positioningSession.applyBarometerSample(d.pressureHpa, d.timestampMs);
+      }
+    };
+
+    const onNativeArCore = (ev: Event) => {
+      const d = (
+        ev as CustomEvent<{
+          trackingState?: string;
+          deltaZM?: number;
+          facilityId?: string;
+          bundleVersionId?: string;
+          sessionId?: string;
+          timestampMs?: number;
+          seq?: number;
+        }>
+      ).detail;
+      if (!d || typeof d.trackingState !== "string" || typeof d.timestampMs !== "number") return;
+      if (typeof d.facilityId !== "string" || typeof d.bundleVersionId !== "string" || typeof d.sessionId !== "string") return;
+      const check = gate.accept({
+        eventType: "arcore",
+        facilityId: d.facilityId,
+        bundleVersionId: d.bundleVersionId,
+        sessionId: d.sessionId,
+        timestampMs: d.timestampMs,
+        seq: d.seq,
+        valid: true,
+        payload: d,
+      });
+      if (check.accepted) {
+        positioningSession.applyArCoreVerticalDelta({
+          trackingState: d.trackingState as "tracking" | "limited_motion" | "limited_light" | "paused" | "lost" | "unavailable",
+          deltaZM: typeof d.deltaZM === "number" ? d.deltaZM : 0,
+          timestampMs: d.timestampMs,
+        });
+      }
+    };
+
+    const onNativeOcr = (ev: Event) => {
+      const d = (
+        ev as CustomEvent<{
+          rawText?: string;
+          confidence?: number;
+          hasValidCameraPose?: boolean;
+          facilityId?: string;
+          bundleVersionId?: string;
+          sessionId?: string;
+          timestampMs?: number;
+          seq?: number;
+        }>
+      ).detail;
+      if (!d || typeof d.rawText !== "string" || typeof d.timestampMs !== "number") return;
+      if (typeof d.facilityId !== "string" || typeof d.bundleVersionId !== "string" || typeof d.sessionId !== "string") return;
+      const check = gate.accept({
+        eventType: "ocr",
+        facilityId: d.facilityId,
+        bundleVersionId: d.bundleVersionId,
+        sessionId: d.sessionId,
+        timestampMs: d.timestampMs,
+        seq: d.seq,
+        valid: d.rawText.trim().length > 0,
+        payload: d,
+      });
+      if (check.accepted) {
+        positioningSession.applyRoomSignOcr(
+          d.rawText,
+          typeof d.confidence === "number" ? d.confidence : 0.72,
+          d.timestampMs,
+          Boolean(d.hasValidCameraPose)
+        );
+      }
+    };
+
     window.addEventListener("carepath:qr", onNativeQr);
+    window.addEventListener("carepath:barometer", onNativeBaro);
+    window.addEventListener("carepath:arcore", onNativeArCore);
+    window.addEventListener("carepath:ocr", onNativeOcr);
     return () => {
+      nativeChannel?.postMessage("session:clear");
       window.removeEventListener("carepath:qr", onNativeQr);
+      window.removeEventListener("carepath:barometer", onNativeBaro);
+      window.removeEventListener("carepath:arcore", onNativeArCore);
+      window.removeEventListener("carepath:ocr", onNativeOcr);
+      gate.dispose();
       positioningSession.dispose();
     };
-  }, [positioningSession]);
+  }, [positioningSession, facility.facility_id, facility.version_id]);
 
   const allFloors = useMemo(
     () => facility.buildings.flatMap((b) => b.floors),

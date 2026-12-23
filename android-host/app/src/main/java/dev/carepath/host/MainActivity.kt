@@ -2,8 +2,14 @@ package dev.carepath.host
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -34,13 +40,46 @@ import java.util.concurrent.atomic.AtomicLong
  * NOTE: Requires Android SDK / Gradle and a physical ARCore-capable device to
  * compile and validate on hardware.
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var webView: WebView
     private var arSession: Session? = null
     private val scanningActive = AtomicBoolean(false)
     private val lastQrEmitMs = AtomicLong(0L)
     private var lastQrCode: String? = null
+
+    // Hardware barometer (optional — null on devices without TYPE_PRESSURE)
+    private var sensorManager: SensorManager? = null
+    private var pressureSensor: Sensor? = null
+    private val lastBaroEmitMs = AtomicLong(0L)
+
+    // ARCore vertical pose baseline (reset on tracking loss, pause, or session recreation)
+    private var arBaselineY: Float? = null
+    private val lastArEmitMs = AtomicLong(0L)
+    private val lastOcrEmitMs = AtomicLong(0L)
+    private var lastOcrText: String? = null
+
+    // Validated portal-to-native session identity (set via origin-pinned __carepathNativeChannel)
+    private data class ActiveSessionIdentity(
+        val facilityId: String,
+        val bundleVersionId: String,
+        val sessionId: String,
+    )
+    private val activeIdentity = java.util.concurrent.atomic.AtomicReference<ActiveSessionIdentity?>(null)
+    private val qrSeq = AtomicLong(0L)
+    private val baroSeq = AtomicLong(0L)
+    private val arSeq = AtomicLong(0L)
+    private val ocrSeq = AtomicLong(0L)
+
+    private fun stampEnvelope(json: org.json.JSONObject, ts: Long, seq: Long): Boolean {
+        val id = activeIdentity.get() ?: return false
+        json.put("facilityId", id.facilityId)
+        json.put("bundleVersionId", id.bundleVersionId)
+        json.put("sessionId", id.sessionId)
+        json.put("timestampMs", ts)
+        json.put("seq", seq)
+        return true
+    }
 
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val qrScanner by lazy { BarcodeScanning.getClient() }
@@ -107,9 +146,28 @@ class MainActivity : AppCompatActivity() {
                     setOf("https://care-path.pages.dev")
                 ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
                     if (!isMainFrame || sourceOrigin.toString() != "https://care-path.pages.dev") return@addWebMessageListener
-                    when (message.data) {
-                        "pose" -> replyProxy.postMessage(arBridge.getLatestPoseJson() ?: "null")
-                        "ocr" -> replyProxy.postMessage(ocrBridge.getLatestOcrJson() ?: "null")
+                    val msg = message.data ?: return@addWebMessageListener
+                    when {
+                        msg == "pose" -> replyProxy.postMessage(arBridge.getLatestPoseJson() ?: "null")
+                        msg == "ocr" -> replyProxy.postMessage(ocrBridge.getLatestOcrJson() ?: "null")
+                        msg == "session:clear" -> {
+                            activeIdentity.set(null)
+                            arBaselineY = null
+                        }
+                        msg.startsWith("session:") -> {
+                            try {
+                                val obj = org.json.JSONObject(msg.removePrefix("session:"))
+                                val fac = obj.optString("facilityId").trim()
+                                val ver = obj.optString("bundleVersionId").trim()
+                                val sid = obj.optString("sessionId").trim()
+                                if (fac.isNotEmpty() && ver.isNotEmpty() && sid.isNotEmpty()) {
+                                    activeIdentity.set(ActiveSessionIdentity(fac, ver, sid))
+                                    arBaselineY = null
+                                }
+                            } catch (_: Exception) {
+                                // Ignore malformed handshake payloads
+                            }
+                        }
                     }
                 }
             }
@@ -118,6 +176,10 @@ class MainActivity : AppCompatActivity() {
 
         val availability = ArCoreApk.getInstance().checkAvailability(this)
         arBridge.setSupported(availability.isSupported)
+
+        // Probe optional hardware barometer without crashing when absent
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        pressureSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_PRESSURE)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
@@ -171,20 +233,50 @@ class MainActivity : AppCompatActivity() {
         val session = arSession ?: return
         val frame = try { session.update() } catch (_: Exception) { return }
         val camera = frame.camera
-        val ts = System.currentTimeMillis()
+        val ts = SystemClock.elapsedRealtime()
         val isTracking = camera.trackingState == TrackingState.TRACKING
 
+        // Reset vertical baseline immediately on tracking loss/pause so origin jumps never trigger floor changes
+        val trackingLabel = when (camera.trackingState) {
+            TrackingState.TRACKING -> "tracking"
+            TrackingState.PAUSED -> "paused"
+            else -> "lost"
+        }
+        val deltaZM: Float
+        if (isTracking) {
+            val curY = camera.pose.translation[1]
+            val base = arBaselineY ?: curY.also { arBaselineY = it }
+            deltaZM = curY - base
+        } else {
+            arBaselineY = null
+            deltaZM = 0f
+        }
+
         arBridge.publishPose(
-            trackingState = when (camera.trackingState) {
-                TrackingState.TRACKING -> "tracking"
-                TrackingState.PAUSED -> "paused"
-                else -> "lost"
-            },
+            trackingState = trackingLabel,
             translationM = if (isTracking) camera.pose.translation else null,
             orientationQuat = if (isTracking) camera.pose.rotationQuaternion else null,
             confidence = if (isTracking) 0.85f else 0f,
             timestampMs = ts,
         )
+
+        if (ts - lastArEmitMs.get() >= 450L) {
+            lastArEmitMs.set(ts)
+            val obj = org.json.JSONObject().apply {
+                put("trackingState", trackingLabel)
+                put("deltaZM", deltaZM.toDouble())
+                put("frame", "arcore_world_y_up")
+            }
+            if (stampEnvelope(obj, ts, arSeq.incrementAndGet())) {
+                val payload = obj.toString()
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('carepath:arcore', { detail: $payload }));",
+                        null
+                    )
+                }
+            }
+        }
 
         if (!scanningActive.get()) return
         val mediaImage = try { frame.acquireCameraImage() } catch (_: Exception) { return }
@@ -194,29 +286,51 @@ class MainActivity : AppCompatActivity() {
             qrScanner.process(input)
                 .addOnSuccessListener { barcodes ->
                     val qr = barcodes.firstOrNull { it.format == Barcode.FORMAT_QR_CODE }?.rawValue ?: return@addOnSuccessListener
-                    val now = System.currentTimeMillis()
+                    val now = SystemClock.elapsedRealtime()
                     if (qr == lastQrCode && now - lastQrEmitMs.get() < 3000L) return@addOnSuccessListener
                     lastQrCode = qr
                     lastQrEmitMs.set(now)
-                    runOnUiThread {
-                        webView.evaluateJavascript(
-                            "window.dispatchEvent(new CustomEvent('carepath:qr', { detail: ${org.json.JSONObject.quote(qr)} }));",
-                            null
-                        )
+                    val obj = org.json.JSONObject().apply { put("rawValue", qr) }
+                    if (stampEnvelope(obj, now, qrSeq.incrementAndGet())) {
+                        val payload = obj.toString()
+                        runOnUiThread {
+                            webView.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('carepath:qr', { detail: $payload }));",
+                                null
+                            )
+                        }
                     }
                 }
             // 2. On-device room-sign OCR (never fabricates exact pose without ARCore tracking)
             textRecognizer.process(input)
                 .addOnSuccessListener { result ->
-                    if (result.text.isNotBlank()) {
+                    val txt = result.text.trim()
+                    val now = SystemClock.elapsedRealtime()
+                    if (txt.isNotEmpty() && (txt != lastOcrText || now - lastOcrEmitMs.get() >= 2500L)) {
+                        lastOcrText = txt
+                        lastOcrEmitMs.set(now)
                         ocrBridge.publishOcr(
-                            rawText = result.text,
+                            rawText = txt,
                             confidence = 0.72f,
                             frameWidth = mediaImage.width,
                             frameHeight = mediaImage.height,
                             hasValidCameraPose = isTracking,
-                            timestampMs = System.currentTimeMillis(),
+                            timestampMs = now,
                         )
+                        val obj = org.json.JSONObject().apply {
+                            put("rawText", txt)
+                            put("confidence", 0.72)
+                            put("hasValidCameraPose", isTracking)
+                        }
+                        if (stampEnvelope(obj, now, ocrSeq.incrementAndGet())) {
+                            val payload = obj.toString()
+                            runOnUiThread {
+                                webView.evaluateJavascript(
+                                    "window.dispatchEvent(new CustomEvent('carepath:ocr', { detail: $payload }));",
+                                    null
+                                )
+                            }
+                        }
                     }
                 }
         } finally {
@@ -224,18 +338,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event?.sensor?.type != Sensor.TYPE_PRESSURE) return
+        val hpa = event.values.firstOrNull() ?: return
+        if (!hpa.isFinite() || hpa < 300f || hpa > 1100f) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBaroEmitMs.get() < 450L) return
+        lastBaroEmitMs.set(now)
+        val obj = org.json.JSONObject().apply { put("pressureHpa", hpa.toDouble()) }
+        if (stampEnvelope(obj, now, baroSeq.incrementAndGet())) {
+            val payload = obj.toString()
+            runOnUiThread {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('carepath:barometer', { detail: $payload }));",
+                    null
+                )
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        // Noise/baseline stability handled downstream by FloorIdentityEngine
+    }
+
     override fun onPause() {
         super.onPause()
+        sensorManager?.unregisterListener(this)
+        arBaselineY = null
         arSession?.pause()
     }
 
     override fun onResume() {
         super.onResume()
+        pressureSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         resumeArSession()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        sensorManager?.unregisterListener(this)
+        arBaselineY = null
         arSession?.close()
         arSession = null
         textRecognizer.close()

@@ -9,7 +9,7 @@
 import type { FacilityModel, Floor, QrAnchorCollection } from "../../../../../contracts/ts/index.ts";
 import { resolvePortalQrAnchor } from "../pipelines/positioningBridge.ts";
 import { AdaptivePdrEngine } from "./adaptivePdr.ts";
-import { FloorTransitionMachine } from "./floorTransition.ts";
+import { FloorIdentityEngine, type FloorEvidenceSnapshot } from "./floorIdentityEngine.ts";
 import { matchPositionToFloor } from "./mapMatcher.ts";
 import { matchRoomSignsFromOcr } from "./roomSignCalibrator.ts";
 import { DynamicObstacleTracker, type ObstacleObservation } from "./sceneObstacles.ts";
@@ -33,7 +33,7 @@ export class PositioningSession {
   private readonly allowUnverifiedQrInStudio: boolean;
 
   private readonly pdr = new AdaptivePdrEngine();
-  private readonly floorMachine = new FloorTransitionMachine(null);
+  private readonly floorEngine: FloorIdentityEngine;
   private readonly obstacles = new DynamicObstacleTracker();
   private readonly listeners = new Set<(est: UnifiedPositionEstimate) => void>();
   private lifecycleState: UnifiedPositionEstimate["lifecycleState"] = "idle";
@@ -51,6 +51,7 @@ export class PositioningSession {
     this.facility = options.facility;
     this.qrAnchors = options.qrAnchors;
     this.allowUnverifiedQrInStudio = Boolean(options.allowUnverifiedQrInStudio);
+    this.floorEngine = new FloorIdentityEngine(options.facility, options.qrAnchors);
 
     this.estimate = {
       sessionId: this.sessionId,
@@ -107,6 +108,7 @@ export class PositioningSession {
     if (this.lifecycleState === "disposed") return;
     this.pdr.reset();
     this.obstacles.clear();
+    this.floorEngine.reset(timestampMs);
     this.estimate = {
       ...this.estimate,
       floorId: null,
@@ -138,7 +140,64 @@ export class PositioningSession {
     this.estimate = { ...this.estimate, lifecycleState: "disposed", timestampMs: Date.now() };
     this.pdr.reset();
     this.obstacles.clear();
+    this.floorEngine.dispose();
     this.listeners.clear();
+  }
+
+  private mapFloorState(snap: FloorEvidenceSnapshot): UnifiedPositionEstimate["floorTransitionStatus"] {
+    switch (snap.state) {
+      case "CONFIRMED":
+      case "CONFIRMED_NEW_FLOOR":
+        return "confirmed";
+      case "AWAITING_CONFIRMATION":
+        return "awaiting_confirmation";
+      case "TRANSITION_SUSPECTED":
+      case "CANDIDATE_FLOOR":
+        return "candidate";
+      default:
+        return "stable";
+    }
+  }
+
+  getFloorIdentitySnapshot(): FloorEvidenceSnapshot {
+    return this.floorEngine.getSnapshot();
+  }
+
+  applyBarometerSample(pressureHpa: number, timestampMs = Date.now()): FloorEvidenceSnapshot {
+    if (this.lifecycleState !== "running") return this.floorEngine.getSnapshot();
+    const snap = this.floorEngine.applyBarometerSample(pressureHpa, timestampMs);
+    this.estimate = {
+      ...this.estimate,
+      floorId: snap.confirmedFloorId,
+      floorTransitionStatus: this.mapFloorState(snap),
+      candidateFloorId: snap.candidateFloorId,
+      timestampMs,
+    };
+    this.emit();
+    return snap;
+  }
+
+  applyArCoreVerticalDelta(params: {
+    trackingState: "tracking" | "limited_motion" | "limited_light" | "paused" | "lost" | "unavailable";
+    deltaZM: number;
+    timestampMs?: number;
+  }): FloorEvidenceSnapshot {
+    if (this.lifecycleState !== "running") return this.floorEngine.getSnapshot();
+    const ts = params.timestampMs ?? Date.now();
+    const snap = this.floorEngine.applyArCoreVerticalDelta({
+      trackingState: params.trackingState,
+      deltaZM: params.deltaZM,
+      timestampMs: ts,
+    });
+    this.estimate = {
+      ...this.estimate,
+      floorId: snap.confirmedFloorId,
+      floorTransitionStatus: this.mapFloorState(snap),
+      candidateFloorId: snap.candidateFloorId,
+      timestampMs: ts,
+    };
+    this.emit();
+    return snap;
   }
 
   getPdrSummary() {
@@ -191,15 +250,26 @@ export class PositioningSession {
     }
 
     const a = res.anchor;
+    const flrRes = this.floorEngine.applyQrEvidence({
+      facilityId: this.facility.facility_id,
+      versionId: this.facility.version_id,
+      floorId: a.floor_id,
+      anchorId: a.id,
+      verified: a.verified,
+      timestampMs,
+    });
+    if (!flrRes.accepted) {
+      return { ok: false, reason: flrRes.reason };
+    }
     this.pdr.reset();
-    const flrState = this.floorMachine.confirmByQr(a.floor_id, timestampMs);
+    const flrSnap = this.floorEngine.getSnapshot();
 
     const posSigma = a.verified ? 1.0 : 3.0;
     const hdgSigmaDeg = a.verified ? 10 : 25;
     const hdgSigmaRad = (hdgSigmaDeg * Math.PI) / 180;
     this.estimate = {
       ...this.estimate,
-      floorId: a.floor_id,
+      floorId: flrSnap.confirmedFloorId,
       rawX: a.position.x,
       rawY: a.position.y,
       x: a.position.x,
@@ -219,8 +289,8 @@ export class PositioningSession {
       positioningMode: "qr_only",
       sourceContributions: { qrWeight: 1, pdrWeight: 0, vioWeight: 0, roomSignWeight: 0 },
       lastTrustedAnchorId: a.id,
-      floorTransitionStatus: flrState.status,
-      candidateFloorId: flrState.candidateFloorId,
+      floorTransitionStatus: this.mapFloorState(flrSnap),
+      candidateFloorId: flrSnap.candidateFloorId,
       mapMatchingStatus: "inside_walkable",
       timestampMs,
     };
@@ -232,12 +302,13 @@ export class PositioningSession {
   confirmUserFloor(floorId: string, timestampMs = Date.now()): boolean {
     const flr = this.getFloor(floorId);
     if (!flr) return false;
-    const flrState = this.floorMachine.confirmByUser(floorId, timestampMs);
+    if (!this.floorEngine.confirmByUser(floorId, timestampMs)) return false;
+    const flrSnap = this.floorEngine.getSnapshot();
     this.estimate = {
       ...this.estimate,
-      floorId: flr.id,
+      floorId: flrSnap.confirmedFloorId,
       zM: flr.elevation_m,
-      floorTransitionStatus: flrState.status,
+      floorTransitionStatus: this.mapFloorState(flrSnap),
       candidateFloorId: null,
       timestampMs,
     };
@@ -376,11 +447,15 @@ export class PositioningSession {
 
     const cross = matches.find((m) => m.crossFloorMismatch);
     if (cross) {
-      const flrState = this.floorMachine.proposeCandidate(cross.floorId, "room_sign_other_floor", timestampMs);
+      const flrSnap = this.floorEngine.applyOcrFloorEvidence(
+        cross.floorId,
+        cross.ambiguousMatches > 1,
+        timestampMs
+      );
       this.estimate = {
         ...this.estimate,
-        floorTransitionStatus: flrState.status,
-        candidateFloorId: flrState.candidateFloorId,
+        floorTransitionStatus: this.mapFloorState(flrSnap),
+        candidateFloorId: flrSnap.candidateFloorId,
         visualTrackingStatus: "tracking",
         timestampMs,
       };
