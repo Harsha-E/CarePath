@@ -2494,9 +2494,26 @@ export function App() {
 
           {/* PUBLISH */}
           {route === "publish" && activeProject && (
-            <div className="grid-2">
-              <div className="card">
-                <h3 style={{ margin: "0 0 12px" }}>Publish Gate</h3>
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+                  <div>
+                    <h3 style={{ margin: "0 0 4px" }}>Publish Gate</h3>
+                    <div style={{ fontSize: 13, color: "var(--text-subtle)" }}>
+                      {publishBlockers.length > 0
+                        ? `${publishBlockers.length} blocking issue(s) must be resolved before publishing.`
+                        : "All blocking checks passed — ready to publish an immutable versioned bundle."}
+                    </div>
+                  </div>
+                  <button
+                    className="btn btn-primary"
+                    style={{ whiteSpace: "nowrap" }}
+                    disabled={publishBlockers.length > 0}
+                    onClick={() => void handlePublish()}
+                  >
+                    <Rocket size={15} /> Publish Immutable Bundle
+                  </button>
+                </div>
                 {publishBlockers.length > 0 ? (
                   <div className="notice notice-danger" style={{ marginBottom: 14, display: "flex", flexDirection: "column", gap: 10 }}>
                     <div>
@@ -2559,33 +2576,48 @@ export function App() {
                       </ul>
                     </details>
                   </div>
-                ) : (
-                  <div className="notice notice-success" style={{ marginBottom: 14 }}>
-                    All blocking checks passed. Publishing will create an immutable versioned bundle with SHA-256 checksums without altering your draft.
-                  </div>
-                )}
+                ) : null}
 
-                <div style={{ display: "flex", gap: 10 }}>
-                  <button className="btn btn-primary" disabled={publishBlockers.length > 0} onClick={() => void handlePublish()}>
-                    <Rocket size={15} /> Publish Immutable Bundle
-                  </button>
-                </div>
+                {publishMessage && <div className="notice notice-info">{publishMessage}</div>}
 
-                {publishMessage && <div className="notice notice-info" style={{ marginTop: 12 }}>{publishMessage}</div>}
-
-                {activeProject.published.length > 0 && (
-                  <div style={{ marginTop: 18 }}>
-                    <h4 style={{ margin: "0 0 8px" }}>Published Versions</h4>
-                    {activeProject.published.map((snap) => (
-                      <div key={snap.version_id} style={{ padding: 10, border: "1px solid var(--border)", borderRadius: 8, marginBottom: 8 }}>
-                        <div style={{ fontWeight: 600 }}>{snap.version_id}</div>
-                        <div className="mono" style={{ fontSize: 10.5, color: "var(--text-subtle)" }}>
-                          facility sha256: {snap.manifest.files.facility.sha256.slice(0, 20)}…
+                {activeProject.published.length > 0 && (() => {
+                  const latest = activeProject.published[activeProject.published.length - 1];
+                  const older = [...activeProject.published].slice(0, -1).reverse();
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 6, borderTop: "1px solid rgba(30,39,56,0.06)" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                          <span className="pill pill-success">Latest · {latest.version_id}</span>
+                          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-subtle)" }}>
+                            sha256: {latest.manifest.files.facility.sha256.slice(0, 18)}…
+                          </span>
                         </div>
+                        {older.length > 0 && (
+                          <span style={{ fontSize: 12, color: "var(--text-subtle)" }}>
+                            {activeProject.published.length} total versions
+                          </span>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                )}
+                      {older.length > 0 && (
+                        <details style={{ fontSize: 12.5 }}>
+                          <summary style={{ cursor: "pointer", fontWeight: 600, color: "var(--text-subtle)" }}>
+                            Show previous versions ({older.length})
+                          </summary>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 8, marginTop: 10 }}>
+                            {older.map((snap) => (
+                              <div key={snap.version_id} style={{ padding: "8px 12px", border: "1px solid var(--border)", borderRadius: 10, background: "rgba(255,255,255,0.65)" }}>
+                                <div style={{ fontWeight: 600, fontSize: 12.5 }}>{snap.version_id}</div>
+                                <div className="mono" style={{ fontSize: 10.5, color: "var(--text-subtle)" }}>
+                                  {snap.manifest.files.facility.sha256.slice(0, 18)}…
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="card">
@@ -2632,26 +2664,45 @@ export function App() {
                     No QR anchors registered yet. Click <strong>Regenerate</strong> above to link QR codes to this project&apos;s floors.
                   </div>
                 ) : (
-                  <div className="grid-3">
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
+                      gap: 18,
+                    }}
+                  >
                     {activeProject.qr_anchors_draft.anchors.map((a) => {
                       const liveVisitorUrl = `${window.location.origin}/?visit=1&fac=${encodeURIComponent(activeProject.id)}&anchor=${encodeURIComponent(a.short_code)}`;
                       const floorObj = allFloors.find((f) => f.id === a.floor_id);
                       const sub = floorObj ? `Floor ${floorObj.floor_label} · ${a.verified ? "VERIFIED" : "DRAFT"}` : a.floor_id;
                       return (
-                        <div key={a.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        <div
+                          key={a.id}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 10,
+                            padding: 16,
+                            borderRadius: 18,
+                            background: "rgba(248, 251, 253, 0.9)",
+                            border: "1px solid rgba(30, 39, 56, 0.06)",
+                            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.9), 0 8px 20px rgba(24,39,58,0.05)",
+                          }}
+                        >
                           <QrCard value={liveVisitorUrl} label={a.short_code} sublabel={sub} />
                           <button
                             type="button"
                             className={`btn btn-sm ${a.verified ? "" : "btn-primary"}`}
+                            style={{ width: "100%", justifyContent: "center", whiteSpace: "nowrap" }}
                             onClick={() => handleToggleQrVerified(a.id)}
                           >
-                            <CheckCircle2 size={13} /> {a.verified ? "Verified (Undo)" : "Mark Scanned & Verified"}
+                            <CheckCircle2 size={13} /> {a.verified ? "Verified · Undo" : "Mark Verified"}
                           </button>
-                          <div style={{ display: "flex", gap: 6 }}>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                             <button
                               type="button"
                               className="btn btn-sm"
-                              style={{ flex: 1 }}
+                              style={{ justifyContent: "center", whiteSpace: "nowrap" }}
                               onClick={() => {
                                 void navigator.clipboard?.writeText(liveVisitorUrl).catch(() => {});
                                 setPublishMessage(`Copied QR link for ${a.short_code}.`);
@@ -2662,7 +2713,7 @@ export function App() {
                             <button
                               type="button"
                               className="btn btn-sm"
-                              style={{ flex: 1 }}
+                              style={{ justifyContent: "center", whiteSpace: "nowrap" }}
                               onClick={() =>
                                 setVisitorTarget({
                                   facilityId: activeProject.id,
