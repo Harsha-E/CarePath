@@ -30,7 +30,12 @@ import {
 import { trueHeadingToFacility, type GeoReference } from "../../../../contracts/ts/index.ts";
 import type { ComputedRoute } from "../lib/router.ts";
 import { bearingToCardinal, buildCameraGuidanceStep } from "../lib/pipelines/cameraGuidance.ts";
-import { PdrStepDetector } from "../lib/pipelines/pdrTracker.ts";
+import {
+  AdaptivePdrEngine,
+  createPlatformVioAdapter,
+  DynamicObstacleTracker,
+  type PositioningSession,
+} from "../lib/positioning/index.ts";
 import {
   analyzeVideoElementFrame,
   type SceneAnalysisResult,
@@ -47,6 +52,7 @@ export interface NavFloorMeta {
 
 interface Props {
   route: ComputedRoute;
+  positioningSession?: PositioningSession;
   destinationLabel?: string;
   destinationFloorLabel?: string;
   buildingName?: string;
@@ -84,6 +90,7 @@ function vibrate(pattern: number | number[]) {
 
 export function CameraNavOverlay({
   route,
+  positioningSession,
   destinationLabel = route.nodes[route.nodes.length - 1]?.label ?? "Destination",
   destinationFloorLabel,
   buildingName,
@@ -97,7 +104,11 @@ export function CameraNavOverlay({
   const videoRef = useRef<HTMLVideoElement>(null);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasAbsoluteRef = useRef(false);
-  const pdrRef = useRef<PdrStepDetector>(new PdrStepDetector({ strideM: 0.72 }));
+  const pdrRef = useRef<AdaptivePdrEngine>(new AdaptivePdrEngine({ defaultStrideM: 0.72 }));
+  const vioRef = useRef(createPlatformVioAdapter());
+  const obstacleTrackerRef = useRef<DynamicObstacleTracker>(
+    new DynamicObstacleTracker({ minHitsToConfirm: 3, ttlMs: 4500 })
+  );
 
   const [cameraActive, setCameraActive] = useState(false);
   const [sensorLive, setSensorLive] = useState(false);
@@ -221,8 +232,17 @@ export function CameraNavOverlay({
       // Prefer true-North absolute orientation on Android Chrome; only fall back if no absolute stream.
       if (!isAbsolute && hasAbsoluteRef.current) return;
       if (isAbsolute) hasAbsoluteRef.current = true;
-      setDeviceHeadingDeg(Math.round(trueHeadingToFacility(trueHeading, trueNorthOffsetDeg)));
+      const facilityHeading = Math.round(trueHeadingToFacility(trueHeading, trueNorthOffsetDeg));
+      setDeviceHeadingDeg(facilityHeading);
       setSensorLive(true);
+      if (positioningSession) {
+        positioningSession.updateHeading(
+          facilityHeading,
+          isAbsolute && northOffsetVerified ? 12 : 28,
+          isAbsolute && northOffsetVerified ? "facility" : "relative",
+          ev.timeStamp || Date.now()
+        );
+      }
     };
     const onOrientAbs = (ev: Event) => handleOrient(ev as DeviceOrientationEvent, true);
     const onOrientRel = (ev: DeviceOrientationEvent) => handleOrient(ev, false);
@@ -230,16 +250,21 @@ export function CameraNavOverlay({
     const onMotion = (ev: DeviceMotionEvent) => {
       const acc = ev.accelerationIncludingGravity ?? ev.acceleration;
       if (!acc) return;
-      const detected = pdrRef.current.processSample(
-        acc.x ?? 0,
-        acc.y ?? 0,
-        acc.z ?? 0,
-        ev.timeStamp || Date.now()
-      );
-      if (detected) {
-        const st = pdrRef.current.getState(true);
-        setPdrDistM(st.distanceM);
-        setPdrSteps(st.steps);
+      const ts = ev.timeStamp || Date.now();
+      if (positioningSession) {
+        const stepped = positioningSession.processAccelSample(acc.x ?? 0, acc.y ?? 0, acc.z ?? 0, ts);
+        if (stepped) {
+          const st = positioningSession.getPdrSummary();
+          setPdrDistM(st.totalDistanceM);
+          setPdrSteps(st.steps);
+        }
+      } else {
+        const stepEv = pdrRef.current.processSample(acc.x ?? 0, acc.y ?? 0, acc.z ?? 0, ts);
+        if (stepEv) {
+          const st = pdrRef.current.getSummary();
+          setPdrDistM(st.totalDistanceM);
+          setPdrSteps(st.steps);
+        }
       }
     };
 
@@ -324,7 +349,26 @@ export function CameraNavOverlay({
     const timer = window.setInterval(() => {
       if (!videoRef.current || !scratchCanvasRef.current) return;
       const res = analyzeVideoElementFrame(videoRef.current, scratchCanvasRef.current);
-      if (res) setSceneAnalysis(res);
+      if (res) {
+        setSceneAnalysis(res);
+        // Feed live optical caution signals through temporal confirmation (never blocks from 1 frame)
+        if (res.status === "OBSTACLE_CAUTION") {
+          const vio = vioRef.current.getLatestPose();
+          const obs = {
+            id: `cam_clutter_${Date.now()}`,
+            kind: "uncertain" as const,
+            floorId: activeFloorMeta?.id ?? "unknown",
+            x: interpolatedPos.x,
+            y: interpolatedPos.y,
+            confidence: res.confidence,
+            poseValid: vio.valid,
+            depthConfidence: 0.3,
+            timestampMs: Date.now(),
+          };
+          if (positioningSession) positioningSession.ingestObstacle(obs);
+          else obstacleTrackerRef.current.ingest(obs);
+        }
+      }
     }, 400);
     return () => window.clearInterval(timer);
   }, [cameraActive]);
@@ -542,7 +586,7 @@ export function CameraNavOverlay({
                 }}
               />
               <span>
-                Floor {displayFloorLabel} · +{displayFloorRelM.toFixed(1)} m above ground
+                Floor {displayFloorLabel}
               </span>
             </div>
             <div
@@ -702,7 +746,7 @@ export function CameraNavOverlay({
                 }}
               >
                 {remainingM.toFixed(1)} m
-                {!guidance.isFloorChange && (() => {
+                {showTelemetry && !guidance.isFloorChange && (() => {
                   const trueTarget = ((guidance.targetBearingDeg + trueNorthOffsetDeg) % 360 + 360) % 360;
                   return (
                     <span style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-subtle)", marginLeft: 8 }}>
@@ -750,7 +794,7 @@ export function CameraNavOverlay({
                 />
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-subtle)", fontWeight: 600 }}>
-                <span>{useGpsLocal ? "GPS + PDR Live" : pdrSteps > 0 ? `${pdrSteps} steps tracked` : "Live sensors ready"}</span>
+                <span>{pdrSteps > 0 ? `${pdrSteps} steps tracked` : "Follow corridor ahead"}</span>
                 <span className="mono">{segmentPct}%</span>
               </div>
             </div>

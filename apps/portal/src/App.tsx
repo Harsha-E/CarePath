@@ -41,6 +41,7 @@ import {
 } from "./lib/pipelines/floorAssetVault.ts";
 import { CameraNavOverlay } from "./components/CameraNavOverlay.tsx";
 import {
+  callServerPublishBundle,
   loadTenantProjectsFromFirestore,
   resolveAuthenticatedProfile,
   saveProjectToFirestore,
@@ -649,15 +650,19 @@ export function App() {
     if (!activeProject || !user) return;
     updateActiveProject((p) => {
       const bld = p.draft.buildings[0];
+      const existingByFloor = new Map(p.qr_anchors_draft.anchors.map((a) => [a.floor_id, a]));
       const anchors = bld.floors.map((f, idx) => {
+        const existing = existingByFloor.get(f.id);
         const floorNode =
+          (existing ? p.nav_graph_draft.nodes.find((n) => n.id === existing.nav_node_id) : undefined) ??
           p.nav_graph_draft.nodes.find((n) => n.floor_id === f.id && n.kind === "entrance") ??
           p.nav_graph_draft.nodes.find((n) => n.floor_id === f.id);
         const cx = floorNode?.x ?? Number(((f.bounds_m.min_x + f.bounds_m.max_x) / 2).toFixed(2));
         const cy = floorNode?.y ?? Number(((f.bounds_m.min_y + f.bounds_m.max_y) / 2).toFixed(2));
         const tag = f.floor_label.replace(/[^a-zA-Z0-9]/g, "").toUpperCase() || String(idx);
-        const shortCode = `${p.id.slice(4, 7).toUpperCase()}-${tag}-QR`;
-        const qraId = `qra_${p.id.slice(4)}_${tag.toLowerCase()}`;
+        // Preserve canonical anchor IDs/short codes across regenerations so printed stickers never break.
+        const shortCode = existing?.short_code ?? `${p.id.slice(4, 7).toUpperCase()}-${tag}-QR`;
+        const qraId = existing?.id ?? `qra_${p.id.slice(4)}_${tag.toLowerCase()}`;
         return {
           id: qraId,
           short_code: shortCode,
@@ -665,12 +670,12 @@ export function App() {
           floor_id: f.id,
           nav_node_id: floorNode?.id ?? `nd_${f.id}_spine`,
           position: { x: cx, y: cy, z_m: f.elevation_m },
-          mount_height_m: 1.4,
-          facing_heading_deg: 0,
+          mount_height_m: existing?.mount_height_m ?? 1.4,
+          facing_heading_deg: existing?.facing_heading_deg ?? 0,
           qr_url: `${window.location.origin}/?visit=1&fac=${encodeURIComponent(p.id)}&anchor=${encodeURIComponent(shortCode)}`,
           qr_payload: { v: 1 as const, fac: p.id, ver: p.draft.version_id, qra: qraId },
-          verified: false,
-          last_verified_at: null,
+          verified: existing?.verified ?? false,
+          last_verified_at: existing?.last_verified_at ?? null,
         };
       });
       return {
@@ -1128,19 +1133,33 @@ export function App() {
   const handlePublish = async () => {
     if (!activeProject || !user) return;
     setPublishMessage(null);
+    const nextVersionId = `ver_${String(activeProject.published.length + 1).padStart(4, "0")}`;
     try {
-      const snap = await publishProjectSnapshot(activeProject, user.name);
+      const res = await callServerPublishBundle({
+        tenantId: user.tenant_id,
+        projectId: activeProject.id,
+        versionId: nextVersionId,
+      });
       updateActiveProject((p) => ({
         ...p,
-        published: [snap, ...p.published],
         history: [
-          { id: `h_${Date.now()}`, timestamp: snap.published_at, actor: user.name, summary: `Published immutable bundle ${snap.version_id}.` },
+          {
+            id: `h_${Date.now()}`,
+            timestamp: res.publishedAt,
+            actor: user.name,
+            summary: `Server published immutable bundle ${res.versionId} (sha256: ${res.facilitySha256.slice(0, 12)}…).`,
+          },
           ...p.history,
         ],
       }));
-      setPublishMessage(`Published ${snap.version_id} with verified SHA-256 manifest.`);
+      setPublishMessage(`Published ${res.versionId} via server (sha256: ${res.facilitySha256.slice(0, 16)}…).`);
     } catch (err) {
-      setPublishMessage(err instanceof Error ? err.message : "Publish failed.");
+      // Fail closed: never fall back to client-side snapshot publishing.
+      setPublishMessage(
+        err instanceof Error
+          ? `Server publish failed: ${err.message}`
+          : "Server publish failed (authentication, validation, or network error)."
+      );
     }
   };
 
@@ -2634,31 +2653,6 @@ export function App() {
                     </button>
                   </div>
                 </div>
-                {(() => {
-                  const latestPub = activeProject.published[activeProject.published.length - 1];
-                  if (!latestPub) return null;
-                  const pubCodes = new Set(latestPub.qr_anchors.anchors.map((a) => a.short_code));
-                  const draftCodes = activeProject.qr_anchors_draft.anchors.map((a) => a.short_code);
-                  const hasNewDraftQr = draftCodes.some((c) => !pubCodes.has(c));
-                  if (!hasNewDraftQr) return null;
-                  return (
-                    <div
-                      style={{
-                        marginBottom: 12,
-                        padding: "8px 12px",
-                        borderRadius: 10,
-                        background: "rgba(245, 158, 11, 0.12)",
-                        border: "1px solid rgba(245, 158, 11, 0.35)",
-                        fontSize: 12.5,
-                        color: "#92400e",
-                      }}
-                    >
-                      Draft QR codes were regenerated and differ from published version{" "}
-                      <strong>{latestPub.version_id}</strong>. Click <strong>Publish New Version</strong>{" "}
-                      above so visitors scanning these stickers are recognized.
-                    </div>
-                  );
-                })()}
                 {activeProject.qr_anchors_draft.anchors.length === 0 ? (
                   <div style={{ fontSize: 13, color: "var(--text-subtle)" }}>
                     No QR anchors registered yet. Click <strong>Regenerate</strong> above to link QR codes to this project&apos;s floors.

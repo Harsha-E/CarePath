@@ -36,6 +36,7 @@ import {
   gpsToFacilityMeters,
 } from "../lib/pipelines/coordinateTransform.ts";
 import { resolvePortalQrAnchor } from "../lib/pipelines/positioningBridge.ts";
+import { PositioningSession } from "../lib/positioning/index.ts";
 import { computeRoute } from "../lib/router.ts";
 import { GVP_CALIBRATION } from "../lib/collegeBuilding.ts";
 import { CameraNavOverlay } from "./CameraNavOverlay.tsx";
@@ -92,6 +93,47 @@ export function VisitorTrackingView({
   }, [facility.facility_id, facility.version_id, qrAnchors, selectedAnchorCode, isStudioPreview]);
 
   const anchor: QrAnchor | undefined = qrResolution.anchor ?? undefined;
+
+  // Single authoritative PositioningSession owned by VisitorTrackingView per active facility/anchor
+  const positioningSession = useMemo(() => {
+    const s = new PositioningSession({
+      facility,
+      qrAnchors,
+      allowUnverifiedQrInStudio: isStudioPreview,
+    });
+    s.start();
+    if (selectedAnchorCode) {
+      s.applyQrScan(selectedAnchorCode);
+    }
+    return s;
+  }, [facility, qrAnchors, selectedAnchorCode, isStudioPreview]);
+
+  useEffect(() => {
+    const onNativeQr = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      if (typeof detail !== "string" || !detail.trim()) return;
+      const raw = detail.trim();
+      let code = raw;
+      try {
+        if (/^https?:\/\//i.test(raw)) {
+          const parsed = new URL(raw);
+          code = parsed.searchParams.get("anchor") ?? parsed.searchParams.get("qra") ?? raw;
+        }
+      } catch {
+        code = raw;
+      }
+      const res = positioningSession.applyQrScan(code);
+      if (res.ok) {
+        setSelectedAnchorOverride(code);
+      }
+    };
+    window.addEventListener("carepath:qr", onNativeQr);
+    return () => {
+      window.removeEventListener("carepath:qr", onNativeQr);
+      positioningSession.dispose();
+    };
+  }, [positioningSession]);
+
   const allFloors = useMemo(
     () => facility.buildings.flatMap((b) => b.floors),
     [facility.buildings]
@@ -586,6 +628,7 @@ export function VisitorTrackingView({
       {cameraOpen && route?.found && (
         <CameraNavOverlay
           route={route}
+          positioningSession={positioningSession}
           destinationLabel={goalNode?.label ?? "Destination"}
           destinationFloorLabel={goalFloorLabel}
           buildingName={primaryBuilding?.name}

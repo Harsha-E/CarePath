@@ -16,6 +16,7 @@ import {
   type Auth,
   type User,
 } from "firebase/auth";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import {
   collection,
   doc,
@@ -188,4 +189,30 @@ export async function saveProjectToFirestore(
       error: err instanceof Error ? err.message : "Failed to sync project to Firestore.",
     };
   }
+}
+
+export interface ServerPublishResponse {
+  ok: true;
+  facilityId: string;
+  versionId: string;
+  publishedAt: string;
+  facilitySha256: string;
+}
+
+/**
+ * Invoke the server-authoritative `publishFacilityBundle` Cloud Function.
+ * Never falls back to client-side snapshot forging on auth/validation/network errors.
+ */
+export async function callServerPublishBundle(params: {
+  tenantId: string;
+  projectId: string;
+  versionId: string;
+}): Promise<ServerPublishResponse> {
+  const functions = getFunctions(firebaseApp);
+  const fn = httpsCallable<typeof params, ServerPublishResponse>(functions, "publishFacilityBundle");
+  const result = await fn(params);
+  if (!result.data?.ok || !result.data.versionId || !result.data.facilitySha256) {
+    throw new Error("Server returned an invalid publish response.");
+  }
+  return result.data;
 }

@@ -315,9 +315,20 @@ export function computeRoute(
           }
         }
 
-        // Explicitly orient the visitor with their starting floor on multi-floor trips
-        if (idx === 0 && isMultiFloorRoute) {
-          instruction = `You are on the ${startFloorName}. ${instruction}`;
+        // Explicitly get the visitor out into the open corridor / walking area FIRST
+        // before starting corridor turn-by-turn routing.
+        if (idx === 0) {
+          const floorPrefix = isMultiFloorRoute ? `You are on the ${startFloorName}. ` : "";
+          if (fromNode.kind === "room_centroid" && toNode.kind === "doorway") {
+            instruction = `${floorPrefix}First, exit ${fromName} into the corridor.`;
+          } else if (
+            (fromNode.kind === "doorway" || fromNode.kind === "entrance") &&
+            (toNode.kind === "corridor_waypoint" || toNode.kind === "junction")
+          ) {
+            instruction = `${floorPrefix}First, step out into the open corridor.`;
+          } else if (isMultiFloorRoute) {
+            instruction = `${floorPrefix}${instruction}`;
+          }
         }
 
         return {

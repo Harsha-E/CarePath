@@ -96,7 +96,18 @@ export function resolvePortalQrAnchor(params: {
     return fail("version_mismatch", "QR_BUNDLE_VERSION_MISMATCH");
   }
 
-  const needle = scannedCode.trim().toLowerCase();
+  // Recognized legacy short-code aliases for already-printed GVP stickers only
+  // (never falls back to anchors[0] for arbitrary/unknown codes).
+  const GVP_SHORT_CODE_ALIASES: Record<string, string> = {
+    "bsr-g-qr": "gvp-g-ent",
+    "bsr-1-qr": "gvp-1-stw",
+    "bsr-2-qr": "gvp-2-ste",
+  };
+  const rawNeedle = scannedCode.trim().toLowerCase();
+  const needle =
+    facilityId === "fac_bsr_block" || facilityId === "proj_bsr_block"
+      ? GVP_SHORT_CODE_ALIASES[rawNeedle] ?? rawNeedle
+      : rawNeedle;
   const exact = qrAnchors.anchors.find(
     (a) => a.short_code.toLowerCase() === needle || a.id.toLowerCase() === needle
   );
