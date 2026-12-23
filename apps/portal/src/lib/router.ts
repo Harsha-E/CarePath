@@ -88,6 +88,68 @@ function getGraphIndex(graph: NavigationGraph): CachedGraphIndex {
   return cached;
 }
 
+/**
+ * Removes impossible or contradictory back-to-back navigation actions:
+ * - Same-shaft vertical oscillations (e.g. stairs UP immediately followed by DOWN)
+ * - "Turn around" immediately after exiting stairs / elevator / ramp / escalator
+ * - Double back-to-back "turn around" reversals
+ */
+export function sanitizePairedActions(inputSteps: RouteStep[]): RouteStep[] {
+  const result: RouteStep[] = [];
+
+  for (const raw of inputSteps) {
+    const st: RouteStep = { ...raw };
+    const prev = result[result.length - 1];
+
+    if (prev) {
+      const prevIsVert = prev.fromNode.floor_id !== prev.toNode.floor_id;
+      const currIsVert = st.fromNode.floor_id !== st.toNode.floor_id;
+
+      // 1. Drop immediate opposite vertical backtracking (e.g. UP to F1, immediately DOWN to F0)
+      if (
+        prevIsVert &&
+        currIsVert &&
+        prev.fromNode.floor_id === st.toNode.floor_id &&
+        prev.toNode.floor_id === st.fromNode.floor_id &&
+        prev.mode === st.mode
+      ) {
+        result.pop();
+        continue;
+      }
+
+      // 2. Never tell a visitor to "turn around" immediately after stepping off stairs/elevator
+      if (prevIsVert && /\bturn around\b/i.test(st.instruction)) {
+        const modeWord =
+          prev.mode === "elevator"
+            ? "elevator"
+            : prev.mode === "ramp"
+              ? "ramp"
+              : prev.mode === "escalator"
+                ? "escalator"
+                : "stairs";
+        st.instruction = `Exit the ${modeWord} and continue straight ahead.`;
+      }
+
+      // 3. Cancel consecutive "turn around" -> "turn around" reversals
+      if (
+        /\bturn around\b/i.test(prev.instruction) &&
+        /\bturn around\b/i.test(st.instruction) &&
+        prev.floorId === st.floorId
+      ) {
+        prev.toNode = st.toNode;
+        prev.distanceM = Number((prev.distanceM + st.distanceM).toFixed(2));
+        prev.estimatedTimeS += st.estimatedTimeS;
+        prev.instruction = "Continue straight ahead.";
+        continue;
+      }
+    }
+
+    result.push(st);
+  }
+
+  return result;
+}
+
 export function computeRoute(
   graph: NavigationGraph,
   startNodeId: string,
@@ -351,9 +413,9 @@ export function computeRoute(
         s.fromNode.floor_id === s.toNode.floor_id &&
         (s.instruction.startsWith("Walk along ") || s.instruction.startsWith("Walk "));
 
-      const steps: RouteStep[] = [];
+      const coalescedSteps: RouteStep[] = [];
       for (const st of rawSteps) {
-        const prev = steps[steps.length - 1];
+        const prev = coalescedSteps[coalescedSteps.length - 1];
         if (
           prev &&
           prev.floorId === st.floorId &&
@@ -396,9 +458,10 @@ export function computeRoute(
           prev.instruction = st.instruction;
           continue;
         }
-        steps.push({ ...st });
+        coalescedSteps.push({ ...st });
       }
 
+      const steps = sanitizePairedActions(coalescedSteps);
       const totalDistanceM = steps.reduce((s, st) => s + st.distanceM, 0);
       const totalTimeS = steps.reduce((s, st) => s + st.estimatedTimeS, 0);
       const floorChanges = steps.filter((st) => st.fromNode.floor_id !== st.toNode.floor_id).length;

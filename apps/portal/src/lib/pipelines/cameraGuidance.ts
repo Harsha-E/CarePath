@@ -21,6 +21,7 @@ export interface CameraGuidanceStep {
   floorChangeDirection: "up" | "down" | null;
   turnLabel: string;
   instruction: string;
+  pairedActionSuppressed: boolean;
 }
 
 /** Bearing in degrees CW from facility +Y (North-aligned reference axis). */
@@ -76,9 +77,24 @@ export function buildCameraGuidanceStep(
   const targetBearingDeg = isFloorChange
     ? deviceHeadingDeg
     : computeSegmentBearingDeg(fromNode, toNode);
-  const relativeArrowDeg = isFloorChange
+  const prevFrom = idx > 0 ? route.nodes[idx - 1] : undefined;
+  const prevStepMeta = idx > 0 ? route.steps[idx - 1] : undefined;
+  const prevWasFloorChange = Boolean(prevFrom && prevFrom.floor_id !== fromNode.floor_id);
+  const rawRelativeArrowDeg = isFloorChange
     ? 0
     : computeRelativeArrowDeg(targetBearingDeg, deviceHeadingDeg);
+  // Never instruct a visitor to "Turn Around" immediately after taking stairs/elevator/ramp!
+  const suppressPostTransitionTurnaround =
+    !isFloorChange && prevWasFloorChange && Math.abs(rawRelativeArrowDeg) > 125;
+  const relativeArrowDeg = suppressPostTransitionTurnaround ? 0 : rawRelativeArrowDeg;
+  const prevModeLabel =
+    prevStepMeta?.mode === "elevator"
+      ? "Elevator"
+      : prevStepMeta?.mode === "ramp"
+        ? "Ramp"
+        : prevStepMeta?.mode === "escalator"
+          ? "Escalator"
+          : "Stairs";
   const distanceM = stepMeta?.distanceM ?? Math.hypot(toNode.x - fromNode.x, toNode.y - fromNode.y);
   const remainingTotalM = route.steps
     .slice(idx)
@@ -99,9 +115,13 @@ export function buildCameraGuidanceStep(
       ? floorChangeDirection === "up"
         ? "Take Stairs UP"
         : "Take Stairs DOWN"
-      : classifyTurnLabel(relativeArrowDeg),
-    instruction:
-      stepMeta?.instruction ??
-      (toNode.label ? `Proceed to ${toNode.label}` : `Proceed ${distanceM.toFixed(1)} m`),
+      : suppressPostTransitionTurnaround
+        ? `Exit ${prevModeLabel} Forward`
+        : classifyTurnLabel(relativeArrowDeg),
+    instruction: suppressPostTransitionTurnaround
+      ? `Exit the ${prevModeLabel.toLowerCase()} and continue forward toward ${toNode.label ?? "the corridor"}.`
+      : (stepMeta?.instruction ??
+        (toNode.label ? `Proceed to ${toNode.label}` : `Proceed ${distanceM.toFixed(1)} m`)),
+    pairedActionSuppressed: suppressPostTransitionTurnaround,
   };
 }
